@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     "name": "Bayut Lead & Listing Integration",
-    "version": "1.0.8",
+    "version": "1.0.9",
     "category": "Sales/CRM",
     "summary": "Bayut / dubizzle Profolio: real-time leads into Odoo CRM and live listing status from Bayut",
     "description": """
@@ -9,7 +9,11 @@ Bayut Lead & Listing Integration
 ================================
 * **Leads**: real-time Push API webhooks (Bayut + dubizzle, calls + WhatsApp, signed with
   X-Bayut-Signature / X-dubizzle-Signature) and a backup pull from ``GET /v1/leads``.
-  Leads are de-duplicated and assigned to the matching agent / default sales team.
+  Leads are de-duplicated and routed: listing agent first, otherwise round-robin over the
+  Bayut sales team.
+* **Response tracking**: every new lead gets a first-contact call activity; the agent is
+  reminded after 15 min and the escalation manager alerted after 30 min (Odoo notification +
+  email). Response time is measured per lead.
 * **Listings**: publish, update and unpublish on Bayut from Odoo (``/v1/properties`` +
   ``/products/attach``, Bayut portal only), with validation before sending, public photo links
   and live location search. Odoo mirrors the real status of every Profolio listing.

@@ -18,8 +18,32 @@
                             <field name="bayut_listing_id"/>
                             <field name="bayut_activity_ids" invisible="not bayut_activity_ids"/>
                         </group>
+                        <group string="Routing &amp; Response">
+                            <field name="bayut_routing_note"/>
+                            <field name="bayut_response_state" widget="badge"
+                                   decoration-success="bayut_response_state == 'done'"
+                                   decoration-warning="bayut_response_state in ('waiting', 'reminded')"
+                                   decoration-danger="bayut_response_state == 'escalated'"/>
+                            <field name="bayut_assigned_at"/>
+                            <field name="bayut_first_contact_at"/>
+                            <field name="bayut_first_contact_user_id" invisible="not bayut_first_contact_at"/>
+                            <field name="bayut_response_minutes" invisible="not bayut_first_contact_at"/>
+                        </group>
                     </group>
                 </page>
+            </xpath>
+            <xpath expr="//header" position="inside">
+                <button name="action_bayut_first_contact" type="object" string="First Contact Made"
+                        class="btn-primary" icon="fa-phone"
+                        groups="bayut_lead_integration.group_bayut_user,sales_team.group_sale_salesman"
+                        invisible="not bayut_lead_id or bayut_first_contact_at"/>
+            </xpath>
+            <xpath expr="//field[@name='user_id']" position="after">
+                <field name="bayut_response_state" widget="badge" string="Bayut Response"
+                       invisible="not bayut_response_state"
+                       decoration-success="bayut_response_state == 'done'"
+                       decoration-warning="bayut_response_state in ('waiting', 'reminded')"
+                       decoration-danger="bayut_response_state == 'escalated'"/>
             </xpath>
         </field>
     </record>
@@ -39,7 +63,42 @@
                 <separator/>
                 <filter string="Bayut Leads" name="bayut_leads" domain="[('bayut_lead_id', '!=', False)]"/>
                 <filter string="Received on Bayut" name="bayut_received_at" date="bayut_received_at"/>
+                <separator/>
+                <filter string="Waiting for First Contact" name="bayut_waiting"
+                        domain="[('bayut_response_state', 'in', ('waiting', 'reminded', 'escalated'))]"/>
+                <filter string="Escalated" name="bayut_escalated" domain="[('bayut_response_state', '=', 'escalated')]"/>
+                <filter string="Contacted" name="bayut_contacted" domain="[('bayut_first_contact_at', '!=', False)]"/>
             </xpath>
+        </field>
+    </record>
+
+    <record id="crm_lead_view_list_bayut" model="ir.ui.view">
+        <field name="name">crm.lead.view.list.bayut</field>
+        <field name="model">crm.lead</field>
+        <field name="priority">99</field>
+        <field name="arch" type="xml">
+            <list string="Bayut Leads" create="0" sample="0"
+                  decoration-danger="bayut_response_state == 'escalated'"
+                  decoration-warning="bayut_response_state == 'reminded'">
+                <field name="bayut_received_at"/>
+                <field name="name"/>
+                <field name="contact_name" optional="show"/>
+                <field name="phone" optional="show"/>
+                <field name="email_from" optional="hide"/>
+                <field name="bayut_lead_type" optional="show"/>
+                <field name="bayut_property_ref" optional="show"/>
+                <field name="user_id" widget="many2one_avatar_user"/>
+                <field name="bayut_routing_note" optional="hide"/>
+                <field name="bayut_response_state" widget="badge"
+                       decoration-success="bayut_response_state == 'done'"
+                       decoration-warning="bayut_response_state in ('waiting', 'reminded')"
+                       decoration-danger="bayut_response_state == 'escalated'"/>
+                <field name="bayut_first_contact_at" optional="show"/>
+                <field name="bayut_response_minutes" optional="show"/>
+                <field name="stage_id" optional="show"/>
+                <field name="company_id" optional="hide" groups="base.group_multi_company"/>
+                <field name="create_date" optional="hide" string="Imported On"/>
+            </list>
         </field>
     </record>
 
@@ -48,6 +107,7 @@
         <field name="name">Bayut Leads</field>
         <field name="res_model">crm.lead</field>
         <field name="view_mode">list,kanban,form</field>
+        <field name="view_ids" eval="[(5, 0, 0), (0, 0, {'view_mode': 'list', 'view_id': ref('crm_lead_view_list_bayut')})]"/>
         <field name="domain">[('bayut_lead_id', '!=', False)]</field>
         <field name="context">{'search_default_bayut_leads': 1}</field>
         <field name="help" type="html">

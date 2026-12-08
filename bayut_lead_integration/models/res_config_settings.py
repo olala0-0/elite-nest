@@ -65,6 +65,25 @@ class ResConfigSettings(models.TransientModel):
         help="Company that owns imported Bayut leads. Saving moves existing Bayut leads "
              "to this company as well.",
     )
+    bayut_response_reminder_minutes = fields.Integer(
+        string="Remind Agent After (min)",
+        default=15,
+        config_parameter="bayut_lead_integration.response_reminder_minutes",
+        help="Minutes without first contact before the agent gets a reminder.",
+    )
+    bayut_response_escalation_minutes = fields.Integer(
+        string="Alert Manager After (min)",
+        default=30,
+        config_parameter="bayut_lead_integration.response_escalation_minutes",
+        help="Minutes without first contact before the escalation manager is alerted.",
+    )
+    bayut_response_manager_id = fields.Many2one(
+        comodel_name="res.users",
+        string="Escalation Manager",
+        config_parameter="bayut_lead_integration.response_manager_id",
+        domain=[("share", "=", False)],
+        help="Alerted when a Bayut lead is not contacted in time. Empty: the sales team leader.",
+    )
     bayut_sync_interval = fields.Integer(
         string="Sync Interval (Minutes)",
         default=10,

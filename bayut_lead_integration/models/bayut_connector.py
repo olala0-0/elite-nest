@@ -30,6 +30,7 @@ PLACEHOLDER_LEADS_HOSTS = ("leads-api.bayut.com",)
 # (no name, phone or email) and are never imported.
 PULL_CHANNELS = ("phone", "whatsapp", "email")
 BAYUT_LOCAL_UTC_OFFSET = timedelta(hours=4)   # Bayut date_time values are Dubai time (no DST)
+PARAM_ROUND_ROBIN = "bayut_lead_integration.round_robin_last_user_id"
 PULL_PER_PAGE = 100
 PULL_LOOKBACK_DAYS = 3        # re-pull recent days: Bayut backfills enriched data after creation
 PULL_INITIAL_DAYS = 60        # first run: recover leads received before the webhook was registered
@@ -556,6 +557,36 @@ class BayutConnector(models.Model):
             [("share", "=", False), "|", ("login", "=ilike", agent_email), ("email", "=ilike", agent_email)],
             limit=1,
         )
+
+    @api.model
+    def _bayut_route_user(self, listing, bayut_agent_user, cfg):
+        """Owner of a new Bayut lead -> (res.users, reason).
+        1. the agent of the matching Bayut listing in Odoo;
+        2. round-robin over the members of the Default Sales Team (Settings);
+        3. the Odoo user matching the Bayut agent's email;
+        4. the Default Salesperson (Settings)."""
+        Users = self.env["res.users"].sudo()
+        if listing and listing.agent_user_id and listing.agent_user_id.active:
+            return listing.agent_user_id, _("Listing agent (%s)", listing.reference_number)
+        team = self.env["crm.team"].sudo().browse(cfg.get("team_id") or 0).exists()
+        members = team.member_ids.filtered(lambda u: u.active and not u.share).sorted("id") if team else Users
+        if cfg.get("company_id"):
+            members = members.filtered(lambda u: cfg["company_id"] in u.company_ids.ids)
+        if members:
+            params = self.env["ir.config_parameter"].sudo()
+            # Lock the counter row so two leads arriving together do not get the same agent
+            self.env.cr.execute("SELECT id FROM ir_config_parameter WHERE key = %s FOR UPDATE",
+                                [PARAM_ROUND_ROBIN])
+            last = params.get_param(PARAM_ROUND_ROBIN)
+            last_id = int(last) if last and str(last).isdigit() else 0
+            nxt = members.filtered(lambda u: u.id > last_id)[:1] or members[:1]
+            params.set_param(PARAM_ROUND_ROBIN, str(nxt.id))
+            return nxt, _("Rotation in %s", team.name)
+        if bayut_agent_user:
+            return bayut_agent_user, _("Bayut agent email")
+        if cfg.get("user_id"):
+            return Users.browse(cfg["user_id"]).exists(), _("Default salesperson")
+        return Users, _("Unassigned")
 
     @api.model
     def _build_lead_description(self, parsed):
@@ -1246,12 +1277,8 @@ class BayutConnector(models.Model):
                 # 3. Build description, title and salesperson
                 matched_listing = self._find_matching_bayut_listing(property_ref)
                 agent_user = self._find_agent_user(parsed.get("agent_email"))
-                if agent_user:
-                    user_id = agent_user.id
-                elif matched_listing and matched_listing.agent_user_id:
-                    user_id = matched_listing.agent_user_id.id
-                else:
-                    user_id = cfg["user_id"] or False
+                route_user, route_note = self._bayut_route_user(matched_listing, agent_user, cfg)
+                user_id = route_user.id or False
 
                 who = client_name or phone or email or _("Unknown enquirer")
                 title_ref = property_ref if property_ref != "N/A" else who
@@ -1268,6 +1295,7 @@ class BayutConnector(models.Model):
                     "bayut_property_ref": property_ref,
                     "bayut_listing_id": matched_listing.id if matched_listing else False,
                     "bayut_received_at": self._bayut_received_utc(created_at),
+                    "bayut_routing_note": route_note,
                 }
 
                 if partner:
@@ -1286,6 +1314,14 @@ class BayutConnector(models.Model):
                     new_lead = LeadModel.create(lead_vals)
                 if lead_type in INTENT_SIGNAL_TYPES:
                     new_lead.message_post(body=INTENT_SIGNAL_NOTE)
+                # First-contact activity, response clock and new-lead alert (never blocks the import)
+                try:
+                    with self.env.cr.savepoint():
+                        new_lead._bayut_start_response_clock()
+                except Exception as clock_exc:
+                    _logger.exception("Could not start the response clock for lead %s", new_lead.id)
+                    lead_errors.append(f"{bayut_lead_id or new_lead.id}: imported, but no first-contact "
+                                       f"activity/alert: {type(clock_exc).__name__}: {str(clock_exc)[:200]}")
 
                 leads_created += 1
             except Exception as item_exc:

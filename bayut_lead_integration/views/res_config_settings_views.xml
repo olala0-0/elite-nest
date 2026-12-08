@@ -117,6 +117,25 @@
                         </div>
                     </setting>
 
+                    <setting id="bayut_lead_response_setting"
+                             string="Lead Routing &amp; Response Time"
+                             help="New leads go to the listing's agent, otherwise members of the Default Sales Team take turns. Each lead gets a first-contact call activity; the agent is reminded and then the manager alerted (Odoo notification + email) if nobody marks first contact.">
+                        <div class="content-group">
+                            <div class="row mt16">
+                                <label for="bayut_response_reminder_minutes" class="col-lg-4 o_light_label"/>
+                                <field name="bayut_response_reminder_minutes" class="oe_inline"/>
+                            </div>
+                            <div class="row mt8">
+                                <label for="bayut_response_escalation_minutes" class="col-lg-4 o_light_label"/>
+                                <field name="bayut_response_escalation_minutes" class="oe_inline"/>
+                            </div>
+                            <div class="row mt8">
+                                <label for="bayut_response_manager_id" class="col-lg-4 o_light_label"/>
+                                <field name="bayut_response_manager_id" options="{'no_create': True}"/>
+                            </div>
+                        </div>
+                    </setting>
+
                     <setting id="bayut_sync_logs_setting"
                              string="Recent Bayut Sync Logs"
                              help="Execution history for automated and manual Bayut synchronization runs.">

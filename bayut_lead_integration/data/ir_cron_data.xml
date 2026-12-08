@@ -61,4 +61,11 @@
         <field name="interval_type">minutes</field>
         <field name="active" eval="True"/>
     </record>
+
+    <!-- Bayut puts the agency account's email on every phone lead: never route by it.
+         noupdate: once edited in Settings, upgrades keep the user's value. -->
+    <record id="config_param_routing_ignore_agent_emails" model="ir.config_parameter">
+        <field name="key">bayut_lead_integration.routing_ignore_agent_emails</field>
+        <field name="value">aneela.bibi@elitenest.ae</field>
+    </record>
 </odoo>

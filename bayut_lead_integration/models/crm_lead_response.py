@@ -293,13 +293,15 @@ class CrmLead(models.Model):
             })
 
     # ------------------------------------------------------------------ end of the clock
-    def _bayut_mark_first_contact(self, user=None, source="manual", when=None):
-        """Stamp first contact. WhatsApp leads accept only source "bayut"."""
+    def _bayut_mark_first_contact(self, user=None, source="manual", when=None, whatsapp_manual=False):
+        """Stamp first contact. WhatsApp leads accept source "bayut", or a manual mark only when it
+        comes from "First Contact Made" with a note (whatsapp_manual=True); activity-done and notes
+        alone never mark a WhatsApp lead contacted."""
         now = fields.Datetime.now()
         when = min(when or now, now)
         user = user or self.env.user
         for lead in self.sudo().filtered(lambda l: l.bayut_lead_id and not l.bayut_first_contact_at):
-            if lead.bayut_is_whatsapp and source != "bayut":
+            if lead.bayut_is_whatsapp and source != "bayut" and not whatsapp_manual:
                 continue
             start = lead.bayut_assigned_at or lead.create_date or when
             lead.with_context(bayut_skip_reassign=True).write({
@@ -342,10 +344,28 @@ class CrmLead(models.Model):
             lead._bayut_mark_first_contact(source="bayut", when=best_at or None)
         return True
 
+    def _bayut_check_can_mark_contact(self):
+        """The assigned agent, a Bayut Manager or a Sales user may mark first contact."""
+        if self.env.su or self._bayut_user_can_reassign():
+            return
+        not_mine = self.filtered(lambda l: l.user_id != self.env.user)
+        if not_mine:
+            raise UserError(_("Only the assigned agent or a Bayut Manager can mark first contact on %s.",
+                              ", ".join(not_mine.mapped("name")[:5])))
+
     def action_bayut_first_contact(self):
+        self._bayut_check_can_mark_contact()
         if any(l.bayut_is_whatsapp for l in self):
-            raise UserError(_("WhatsApp leads are marked contacted by Bayut itself (agent contacted lead). "
-                              "Reply with the 'Reply on WhatsApp' button."))
+            # WhatsApp: Bayut normally records the contact; a manual mark needs a note
+            self.ensure_one()
+            return {
+                "name": _("First Contact Made"),
+                "type": "ir.actions.act_window",
+                "res_model": "bayut.first.contact.wizard",
+                "view_mode": "form",
+                "target": "new",
+                "context": {"default_lead_id": self.id},
+            }
         self._bayut_mark_first_contact(source="manual")
         return True
 

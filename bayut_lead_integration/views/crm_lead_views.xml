@@ -47,7 +47,7 @@
                         invisible="not bayut_lead_id or not bayut_reply_url"/>
                 <button name="action_bayut_first_contact" type="object" string="First Contact Made"
                         class="btn-secondary" icon="fa-phone"
-                        invisible="not bayut_lead_id or bayut_first_contact_at or bayut_is_whatsapp"/>
+                        invisible="not bayut_lead_id or bayut_first_contact_at or not active"/>
             </xpath>
             <xpath expr="//field[@name='user_id']" position="after">
                 <field name="bayut_response_state" widget="badge" string="Bayut Response"
@@ -99,6 +99,7 @@
                 <filter string="Escalated" name="bayut_escalated" domain="[('bayut_response_state', '=', 'escalated')]"/>
                 <filter string="Contacted" name="bayut_contacted" domain="[('bayut_first_contact_at', '!=', False)]"/>
                 <filter string="Contacted via Bayut" name="bayut_contacted_bayut" domain="[('bayut_contacted_source', '=', 'bayut')]"/>
+                <filter string="Contacted manually" name="bayut_contacted_manual" domain="[('bayut_contacted_source', '=', 'manual')]"/>
                 <separator/>
                 <filter string="WhatsApp" name="bayut_whatsapp" domain="[('bayut_lead_type', '=ilike', 'whatsapp')]"/>
                 <filter string="Phone" name="bayut_phone" domain="[('bayut_lead_type', '=ilike', 'call')]"/>
@@ -112,6 +113,7 @@
                 <group>
                     <filter string="Salesperson" name="group_user" context="{'group_by': 'user_id'}"/>
                     <filter string="Response Status" name="group_response" context="{'group_by': 'bayut_response_state'}"/>
+                    <filter string="Contacted Via" name="group_contacted_via" context="{'group_by': 'bayut_contacted_source'}"/>
                     <filter string="Bayut Status" name="group_delivery" context="{'group_by': 'bayut_delivery_status'}"/>
                     <filter string="Channel" name="group_type" context="{'group_by': 'bayut_lead_type'}"/>
                     <filter string="Received" name="group_received" context="{'group_by': 'bayut_received_at:day'}"/>
@@ -177,7 +179,7 @@
                             class="btn-primary" icon="fa-whatsapp" invisible="not bayut_reply_url"/>
                     <button name="action_bayut_first_contact" type="object" string="First Contact Made"
                             class="btn-secondary" icon="fa-phone"
-                            invisible="bayut_first_contact_at or bayut_is_whatsapp or not active"/>
+                            invisible="bayut_first_contact_at or not active"/>
                     <button name="%(crm.crm_lead_lost_action)d" type="action" string="Mark Lost"
                             invisible="not active"/>
                     <button name="action_restore" type="object" string="Restore"
@@ -238,6 +240,25 @@
                     </notebook>
                 </sheet>
                 <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="bayut_first_contact_wizard_view_form" model="ir.ui.view">
+        <field name="name">bayut.first.contact.wizard.view.form</field>
+        <field name="model">bayut.first.contact.wizard</field>
+        <field name="arch" type="xml">
+            <form string="First Contact Made">
+                <p class="text-muted">
+                    Bayut has not reported that you contacted this WhatsApp enquirer. Describe how you
+                    contacted them. The lead will show "Contacted Via: Manual" and stops escalating.
+                </p>
+                <field name="lead_id" invisible="1"/>
+                <field name="note" placeholder="e.g. Replied from my own WhatsApp at 14:10, sent brochure and floor plan."/>
+                <footer>
+                    <button name="action_confirm" string="Mark as Contacted" type="object" class="btn-primary"/>
+                    <button string="Cancel" class="btn-secondary" special="cancel"/>
+                </footer>
             </form>
         </field>
     </record>

@@ -91,6 +91,12 @@ class ResConfigSettings(models.TransientModel):
         help="Must be a Bayut Manager. Alerted when a Bayut lead is not contacted in time. "
              "Empty: the Bayut Team leader, if a Bayut Manager.",
     )
+    bayut_routing_ignore_agent_emails = fields.Char(
+        string="Ignore these agent emails for routing",
+        config_parameter="bayut_lead_integration.routing_ignore_agent_emails",
+        help="Comma-separated. Bayut agent emails that must never decide who gets a lead "
+             "(e.g. the agency account Bayut puts on every lead).",
+    )
     bayut_escalation_hour_start = fields.Float(
         string="Escalate From (Dubai)",
         default=9.0,

@@ -134,6 +134,10 @@
                                 <field name="bayut_response_manager_id" options="{'no_create': True}"/>
                             </div>
                             <div class="row mt8">
+                                <label for="bayut_routing_ignore_agent_emails" class="col-lg-4 o_light_label"/>
+                                <field name="bayut_routing_ignore_agent_emails" placeholder="agency@example.com, other@example.com"/>
+                            </div>
+                            <div class="row mt8">
                                 <label for="bayut_escalation_hour_start" class="col-lg-4 o_light_label"/>
                                 <field name="bayut_escalation_hour_start" widget="float_time" class="oe_inline"/>
                             </div>

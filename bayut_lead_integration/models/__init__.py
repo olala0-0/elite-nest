@@ -7,3 +7,4 @@ from . import res_config_settings
 from . import bayut_publish
 from . import bayut_lead_pull_wizard
 from . import crm_lead_response
+from . import bayut_first_contact_wizard

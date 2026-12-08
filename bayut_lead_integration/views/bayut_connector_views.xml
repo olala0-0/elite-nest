@@ -101,9 +101,11 @@
                                     <field name="cfg_company_id" options="{'no_create': True}"/>
                                     <field name="default_team_id" options="{'no_create': True}"/>
                                     <field name="default_user_id" options="{'no_create': True}"/>
+                                    <field name="cfg_ignore_agent_emails" placeholder="agency@example.com, other@example.com"/>
                                     <div colspan="2" class="text-muted small">
-                                        Order: listing agent, then the Odoo user matching Bayut's agent email,
-                                        then Bayut Agents of the Bayut Team in turn, then the Default Salesperson.
+                                        Order: listing agent, then the Odoo user matching Bayut's agent email
+                                        (not for phone leads, not for ignored emails), then Bayut Agents of the
+                                        Bayut Team in turn, then the Default Salesperson.
                                     </div>
                                 </group>
                                 <group string="Response &amp; Escalation">

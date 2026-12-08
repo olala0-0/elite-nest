@@ -19,3 +19,4 @@ access_res_partner_bayut_agent,res.partner.bayut.agent,base.model_res_partner,gr
 access_crm_scoring_freq_bayut_agent,crm.lead.scoring.frequency.bayut.agent,crm.model_crm_lead_scoring_frequency,group_bayut_agent,1,0,0,0
 access_crm_scoring_freq_field_bayut_agent,crm.lead.scoring.frequency.field.bayut.agent,crm.model_crm_lead_scoring_frequency_field,group_bayut_agent,1,0,0,0
 access_crm_tag_bayut_agent,crm.tag.bayut.agent,sales_team.model_crm_tag,group_bayut_agent,1,0,0,0
+access_bayut_first_contact_wizard_agent,bayut.first.contact.wizard.agent,model_bayut_first_contact_wizard,group_bayut_agent,1,1,1,0

@@ -35,6 +35,7 @@ PULL_CHANNELS = tuple(dict.fromkeys(ch for ch, _t in PULL_QUERIES))
 DELIVERY_SYNC_DAYS = 7        # 5-minute check: Bayut WhatsApp status of leads from the last N days
 BAYUT_LOCAL_UTC_OFFSET = timedelta(hours=4)   # Bayut date_time values are Dubai time (no DST)
 PARAM_ROUND_ROBIN = "bayut_lead_integration.round_robin_last_user_id"
+PARAM_IGNORED_AGENT_EMAILS = "bayut_lead_integration.routing_ignore_agent_emails"   # default set in data XML
 PULL_PER_PAGE = 100
 PULL_LOOKBACK_DAYS = 3        # re-pull recent days: Bayut backfills enriched data after creation
 PULL_INITIAL_DAYS = 60        # first run: recover leads received before the webhook was registered
@@ -132,6 +133,10 @@ class BayutConnector(models.Model):
         help="Manager escalations are sent only between these hours (Asia/Dubai). Agent reminders run 24/7.")
     cfg_escalation_end = fields.Float(
         string="Escalate Until (Dubai)", compute="_compute_cfg", inverse="_inverse_cfg")
+    cfg_ignore_agent_emails = fields.Char(
+        string="Ignore these agent emails for routing", compute="_compute_cfg", inverse="_inverse_cfg",
+        help="Comma-separated. Bayut agent emails that must never decide who gets a lead (e.g. the "
+             "agency account Bayut puts on every lead). Such leads go to the rotation instead.")
 
     @api.model
     def _bayut_manager_domain(self):
@@ -154,6 +159,7 @@ class BayutConnector(models.Model):
         "cfg_manager_id": ("bayut_lead_integration.response_manager_id", "m2o", False),
         "cfg_escalation_start": ("bayut_lead_integration.escalation_hour_start", "float", 9.0),
         "cfg_escalation_end": ("bayut_lead_integration.escalation_hour_end", "float", 21.0),
+        "cfg_ignore_agent_emails": (PARAM_IGNORED_AGENT_EMAILS, "char", ""),
     }
 
     def _cfg_fields_readable(self):
@@ -669,16 +675,25 @@ class BayutConnector(models.Model):
         )
 
     @api.model
-    def _bayut_route_user(self, listing, bayut_agent_user, cfg):
+    def _bayut_ignored_agent_emails(self):
+        """Lower-case emails listed in Settings > 'Ignore these agent emails for routing'."""
+        raw = self.env["ir.config_parameter"].sudo().get_param(PARAM_IGNORED_AGENT_EMAILS) or ""
+        return {e.strip().lower() for e in re.split(r"[,;\s]+", raw) if e.strip()}
+
+    @api.model
+    def _bayut_route_user(self, listing, bayut_agent_user, cfg, lead_type=None, agent_email=None):
         """Owner of a new Bayut lead -> (res.users, reason).
         1. the agent of the matching Bayut listing in Odoo;
-        2. the Odoo user whose email matches Bayut's agent_details.email;
+        2. the Odoo user whose email matches Bayut's agent_details.email - never for phone leads
+           (Bayut puts the agency account on all of them) and never for ignored emails;
         3. round-robin over the Bayut Team members who are Bayut Agents;
         4. the Default Salesperson."""
         Users = self.env["res.users"].sudo()
         if listing and listing.agent_user_id and listing.agent_user_id.active:
             return listing.agent_user_id, _("Listing agent (%s)", listing.reference_number)
-        if bayut_agent_user and bayut_agent_user.active:
+        email_ok = (lead_type or "").lower() != "call" \
+            and (agent_email or "").strip().lower() not in self._bayut_ignored_agent_emails()
+        if email_ok and bayut_agent_user and bayut_agent_user.active:
             return bayut_agent_user, _("Bayut agent email")
         team = self.env["crm.team"].sudo().browse(cfg.get("team_id") or 0).exists()
         agent_group = self.env.ref("bayut_lead_integration.group_bayut_agent", raise_if_not_found=False)
@@ -1400,7 +1415,8 @@ class BayutConnector(models.Model):
                 # 3. Build description, title and salesperson
                 matched_listing = self._find_matching_bayut_listing(property_ref)
                 agent_user = self._find_agent_user(parsed.get("agent_email"))
-                route_user, route_note = self._bayut_route_user(matched_listing, agent_user, cfg)
+                route_user, route_note = self._bayut_route_user(
+                    matched_listing, agent_user, cfg, lead_type=lead_type, agent_email=parsed.get("agent_email"))
                 user_id = route_user.id or False
 
                 who = client_name or phone or email or _("Unknown enquirer")

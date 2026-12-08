@@ -1,5 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
+    <record id="bayut_lead_pull_wizard_view_form" model="ir.ui.view">
+        <field name="name">bayut.lead.pull.wizard.view.form</field>
+        <field name="model">bayut.lead.pull.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Pull Bayut Leads for a Period">
+                <p class="text-muted">
+                    Asks Bayut for every phone and WhatsApp lead created in this period.
+                    Leads already in Odoo are skipped, so running it again is safe.
+                    The result is written to Sync Logs.
+                </p>
+                <group>
+                    <field name="date_from"/>
+                    <field name="date_to"/>
+                </group>
+                <footer>
+                    <button name="action_pull" string="Pull Leads" type="object" class="btn-primary"/>
+                    <button string="Cancel" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
     <record id="bayut_connector_view_form" model="ir.ui.view">
         <field name="name">bayut.connector.view.form</field>
         <field name="model">bayut.connector</field>
@@ -21,6 +43,11 @@
                             type="object"
                             class="btn-primary"
                             icon="fa-download"/>
+                    <button name="action_open_lead_pull_wizard"
+                            string="Pull Leads for Dates"
+                            type="object"
+                            class="btn-secondary"
+                            icon="fa-calendar"/>
                     <button name="action_import_from_odoo_properties"
                             string="Import Units from Property Management"
                             type="object"

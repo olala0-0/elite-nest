@@ -162,7 +162,7 @@ class ResConfigSettings(models.TransientModel):
         """Save current settings and run the Bayut lead synchronization immediately."""
         self.ensure_one()
         self.set_values()
-        result = self.env["bayut.connector"].cron_sync_leads()
+        result = self.env["bayut.connector"].cron_sync_leads(trigger="manual")
         is_ok = result.get("status") in ("success", "skipped")
         return {
             "type": "ir.actions.client",

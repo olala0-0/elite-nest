@@ -181,29 +181,45 @@ class BayutIntegrationController(http.Controller):
         signature = request.httprequest.headers.get(header_name, "")
         Connector = request.env["bayut.connector"].sudo()
 
-        accepted, note = Connector._verify_push_signature(portal, raw_body, signature)
-        if not accepted:
-            _logger.warning("Rejected %s push lead: %s", portal, note)
-            Connector.env["bayut.sync.log"].create({
+        Log = Connector.env["bayut.sync.log"]
+
+        def log_error(message):
+            # Own transaction: the entry stays even though this request fails
+            Log._log({
                 "connector_id": Connector._get_connector().id,
                 "sync_type": "leads",
+                "trigger": "webhook",
                 "status": "error",
-                "message": f"WEBHOOK {portal.upper()} rejected: {note}",
-            })
+                "message": f"WEBHOOK {portal.upper()} {message}",
+            }, independent=True)
+
+        try:
+            accepted, note = Connector._verify_push_signature(portal, raw_body, signature)
+        except Exception as exc:
+            _logger.exception("Error checking %s push signature", portal)
+            log_error(f"crashed while checking the signature: {type(exc).__name__}: {exc}")
+            return self._json_response({"status": "error", "message": "Internal error"}, 500)
+        if not accepted:
+            _logger.warning("Rejected %s push lead: %s", portal, note)
+            log_error(f"rejected: {note}")
             return self._json_response({"status": "error", "message": "Invalid signature"}, 401)
 
         try:
             payload = json.loads(raw_body.decode("utf-8") or "{}")
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError) as exc:
+            log_error(f"rejected: body is not valid JSON ({exc}). Body: {raw_body[:300]!r}")
             return self._json_response({"status": "error", "message": "Invalid JSON body"}, 400)
 
         try:
-            result = Connector._process_incoming_leads_payload(
-                payload, source="webhook", portal=portal, note=note
-            )
+            with request.env.cr.savepoint():
+                result = Connector._process_incoming_leads_payload(
+                    payload, source="webhook", portal=portal, note=note
+                )
             return self._json_response(result, 200)
         except Exception as exc:
             _logger.exception("Error processing %s push lead", portal)
+            log_error(f"crashed, lead NOT imported (the backup pull will retry it): "
+                      f"{type(exc).__name__}: {str(exc)[:1000]}. Body: {raw_body[:500]!r}")
             return self._json_response({"status": "error", "message": str(exc)}, 500)
 
     @http.route(["/bayut/webhook/leads"], type="http", auth="public", methods=["POST"], csrf=False, save_session=False)

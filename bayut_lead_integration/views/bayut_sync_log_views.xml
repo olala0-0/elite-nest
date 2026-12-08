@@ -9,11 +9,13 @@
                   decoration-danger="status == 'error'">
                 <field name="sync_datetime"/>
                 <field name="sync_type" widget="badge"/>
+                <field name="trigger" optional="show"/>
                 <field name="status" widget="badge"
                        decoration-success="status == 'success'"
                        decoration-danger="status == 'error'"/>
                 <field name="leads_created"/>
                 <field name="listings_synced"/>
+                <field name="no_change" optional="hide"/>
                 <field name="message"/>
             </list>
         </field>
@@ -29,6 +31,7 @@
                         <group>
                             <field name="sync_datetime"/>
                             <field name="sync_type" widget="badge"/>
+                            <field name="trigger"/>
                             <field name="status" widget="badge"
                                    decoration-success="status == 'success'"
                                    decoration-danger="status == 'error'"/>
@@ -58,7 +61,11 @@
                 <separator/>
                 <filter string="Leads Sync" name="filter_leads" domain="[('sync_type', '=', 'leads')]"/>
                 <filter string="Listings Sync" name="filter_listings" domain="[('sync_type', '=', 'listings')]"/>
+                <separator/>
+                <filter string="Webhook" name="filter_webhook" domain="[('trigger', '=', 'webhook')]"/>
+                <filter string="Hide &quot;nothing new&quot;" name="filter_changes" domain="[('no_change', '=', False)]"/>
                 <group>
+                    <filter string="Trigger" name="group_by_trigger" context="{'group_by': 'trigger'}"/>
                     <filter string="Operation" name="group_by_type" context="{'group_by': 'sync_type'}"/>
                     <filter string="Status" name="group_by_status" context="{'group_by': 'status'}"/>
                     <filter string="Sync Date" name="group_by_date" context="{'group_by': 'sync_datetime'}"/>

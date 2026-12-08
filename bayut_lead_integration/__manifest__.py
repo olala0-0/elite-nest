@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     "name": "Bayut Lead & Listing Integration",
-    "version": "1.0.6",
+    "version": "1.0.7",
     "category": "Sales/CRM",
     "summary": "Bayut / dubizzle Profolio: real-time leads into Odoo CRM and live listing status from Bayut",
     "description": """
@@ -13,7 +13,8 @@ Bayut Lead & Listing Integration
 * **Listings**: publish, update and unpublish on Bayut from Odoo (``/v1/properties`` +
   ``/products/attach``, Bayut portal only), with validation before sending, public photo links
   and live location search. Odoo mirrors the real status of every Profolio listing.
-* **Honest logging**: Sync Logs show success only for real 2xx answers from Bayut.
+* **Honest logging**: every sync run (scheduled, manual, date-range, webhook) writes a Sync Log,
+  also when nothing was new; errors are logged in their own transaction so a crash never hides them.
 * The Profolio API token is entered in Settings; it is never shipped with the module.
     """,
     "author": "Elite Nest",

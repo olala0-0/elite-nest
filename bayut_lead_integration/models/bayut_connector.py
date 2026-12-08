@@ -1156,6 +1156,7 @@ class BayutConnector(models.Model):
         leads_skipped = 0
         leads_attached = 0
         leads_failed = 0
+        lead_errors = []
         LeadModel = self.env["crm.lead"].sudo()
 
         for raw_item in raw_leads:
@@ -1258,12 +1259,17 @@ class BayutConnector(models.Model):
             except Exception as item_exc:
                 leads_failed += 1
                 _logger.exception("Failed to import individual Bayut lead %s: %s", raw_item, item_exc)
+                ref = ""
+                if isinstance(raw_item, dict):
+                    lead_part = raw_item.get("lead") if isinstance(raw_item.get("lead"), dict) else raw_item
+                    ref = lead_part.get("id") or lead_part.get("lead_id") or ""
+                lead_errors.append(f"{ref or '?'}: {type(item_exc).__name__}: {str(item_exc)[:300]}")
 
         counts = {"created": leads_created, "attached": leads_attached,
                   "skipped": leads_skipped, "failed": leads_failed}
         if not write_log:
             return {"status": "error" if leads_failed else "success", "leads_created": leads_created,
-                    "counts": counts, "message": ""}
+                    "counts": counts, "errors": lead_errors, "message": ""}
 
         connector.sudo().with_context(skip_param_sync=True).write({"last_sync": sync_start})
 
@@ -1278,14 +1284,20 @@ class BayutConnector(models.Model):
         )
         if note:
             summary_msg = f"{summary_msg} {note}"
-        LogModel.create({
+        if not raw_leads:
+            summary_msg = f"{summary_msg}\n" + _("No lead found in the request body: %s",
+                                                  json.dumps(payload, default=str)[:500])
+        if lead_errors:
+            summary_msg = f"{summary_msg}\n" + _("Failed leads: %s", " | ".join(lead_errors[:10]))
+        LogModel._log({
             "connector_id": connector.id,
             "sync_datetime": sync_start,
             "sync_type": "leads",
+            "trigger": "webhook" if source == "webhook" else None,
             "status": "error" if leads_failed else "success",
             "leads_created": leads_created,
             "message": summary_msg,
-        })
+        }, independent=bool(leads_failed))
         return {
             "status": "success",
             "leads_created": leads_created,
@@ -1293,64 +1305,103 @@ class BayutConnector(models.Model):
         }
 
     @api.model
-    def cron_sync_leads(self):
+    def cron_sync_leads(self, date_from=None, date_to=None, trigger="scheduled"):
         """Backup pull of Bayut leads (GET /v1/leads) next to the real-time push webhook.
 
-        Pulls phone + WhatsApp leads (is_lead=1) for the last PULL_LOOKBACK_DAYS days
-        (PULL_INITIAL_DAYS on the very first run, to recover leads received before the webhook
-        existed), page by page. Leads already received through the webhook are skipped by id.
-        Writes ONE sync log: success only when every request returned 2xx. Never raises.
+        Without dates: pulls phone + WhatsApp leads (is_lead=1) for the last PULL_LOOKBACK_DAYS
+        days (PULL_INITIAL_DAYS on the very first run). With date_from/date_to: pulls exactly that
+        period (trigger "range"). Leads already in Odoo are skipped by Bayut id.
+
+        EVERY run writes one sync log, also when nothing was new. If the run crashes, its work is
+        rolled back and the error is logged in a separate transaction, so it is never lost.
+        Never raises.
         """
         connector = self._get_connector()
+        sync_start = fields.Datetime.now()
+        Log = self.env["bayut.sync.log"]
+        base_log = {"connector_id": connector.id, "sync_datetime": sync_start,
+                    "sync_type": "leads", "trigger": trigger}
+        try:
+            with self.env.cr.savepoint():
+                res = self._pull_leads(connector, sync_start, date_from, date_to, trigger)
+        except Exception as exc:
+            _logger.exception("Bayut lead pull crashed (%s)", trigger)
+            msg = _("Lead pull crashed, nothing was imported in this run: %(type)s: %(err)s",
+                    type=type(exc).__name__, err=str(exc)[:1000])
+            Log._log({**base_log, "status": "error", "message": msg}, independent=True)
+            return {"status": "error", "leads_created": 0, "message": msg}
+        Log._log({**base_log, **res.pop("log")}, independent=res["status"] == "error")
+        return res
+
+    def _pull_leads(self, connector, sync_start, date_from, date_to, trigger):
+        """Body of cron_sync_leads. Returns the result dict plus the "log" values to write."""
         cfg = self._get_config_settings()
         params_store = self.env["ir.config_parameter"].sudo()
-        sync_start = fields.Datetime.now()
-        LogModel = self.env["bayut.sync.log"].sudo()
 
         if not cfg["api_key"]:
-            msg = _("Bayut lead pull skipped: no Bayut API token configured in Settings.")
-            LogModel.create({"connector_id": connector.id, "sync_datetime": sync_start,
-                             "sync_type": "leads", "status": "error", "message": msg})
-            return {"status": "error", "leads_created": 0, "message": msg}
+            msg = _("Bayut lead pull not run: no Bayut API token configured in Settings.")
+            return {"status": "error", "leads_created": 0, "message": msg,
+                    "log": {"status": "error", "message": msg}}
 
-        first_run = not params_store.get_param("bayut_lead_integration.leads_pull_done")
-        days = PULL_INITIAL_DAYS if first_run else PULL_LOOKBACK_DAYS
         today = fields.Date.context_today(self)
-        date_from = today - timedelta(days=days)
+        first_run = False
+        if date_from:
+            date_from = fields.Date.to_date(date_from)
+            date_to = min(fields.Date.to_date(date_to) if date_to else today, today)
+            if date_from > date_to:
+                msg = _("Lead pull not run: start date %(frm)s is after end date %(to)s.",
+                        frm=date_from, to=date_to)
+                return {"status": "error", "leads_created": 0, "message": msg,
+                        "log": {"status": "error", "message": msg}}
+        else:
+            first_run = not params_store.get_param("bayut_lead_integration.leads_pull_done")
+            date_to = today
+            date_from = today - timedelta(days=PULL_INITIAL_DAYS if first_run else PULL_LOOKBACK_DAYS)
+
         totals = {"created": 0, "attached": 0, "skipped": 0, "failed": 0}
         fetched = 0
         errors = []
+        lead_errors = []
 
-        for channel in PULL_CHANNELS:
-            page = 1
-            while True:
-                query = {
-                    "channel": channel,
-                    "is_lead": 1,
-                    "created_from": date_from.isoformat(),
-                    "created_to": today.isoformat(),
-                    "page": page,
-                    "per_page": PULL_PER_PAGE,
-                }
-                if channel == "whatsapp":
-                    query["target"] = "listing"
-                ok, status, body = self._bayut_request("GET", cfg["api_url"], cfg["api_key"], params=query)
-                if not ok:
-                    errors.append(f"{channel} page {page}: {self._bayut_error_text(status, body)}")
-                    break
-                items = body.get("data") if isinstance(body, dict) else None
-                if not items:
-                    break
-                fetched += len(items)
-                res = self._process_incoming_leads_payload(
-                    items, source="pull", write_log=False
-                )
-                for k, v in res.get("counts", {}).items():
-                    totals[k] += v
-                meta = body.get("meta") or {}
-                if page * PULL_PER_PAGE >= int(meta.get("total") or 0) or len(items) < PULL_PER_PAGE:
-                    break
-                page += 1
+        # Long periods are asked in windows of PULL_INITIAL_DAYS days
+        windows = []
+        start = date_from
+        while start <= date_to:
+            end = min(start + timedelta(days=PULL_INITIAL_DAYS - 1), date_to)
+            windows.append((start, end))
+            start = end + timedelta(days=1)
+
+        for win_from, win_to in windows:
+            for channel in PULL_CHANNELS:
+                page = 1
+                while True:
+                    query = {
+                        "channel": channel,
+                        "is_lead": 1,
+                        "created_from": win_from.isoformat(),
+                        "created_to": win_to.isoformat(),
+                        "page": page,
+                        "per_page": PULL_PER_PAGE,
+                    }
+                    if channel == "whatsapp":
+                        query["target"] = "listing"
+                    ok, status, body = self._bayut_request("GET", cfg["api_url"], cfg["api_key"], params=query)
+                    if not ok:
+                        errors.append(f"{channel} {win_from}..{win_to} page {page}: "
+                                      f"{self._bayut_error_text(status, body)}")
+                        break
+                    items = body.get("data") if isinstance(body, dict) else None
+                    if not items:
+                        break
+                    fetched += len(items)
+                    res = self._process_incoming_leads_payload(items, source="pull", write_log=False)
+                    for k, v in res.get("counts", {}).items():
+                        totals[k] += v
+                    lead_errors += res.get("errors", [])
+                    meta = body.get("meta") or {}
+                    if page * PULL_PER_PAGE >= int(meta.get("total") or 0) or len(items) < PULL_PER_PAGE:
+                        break
+                    page += 1
 
         ok_run = not errors
         if ok_run:
@@ -1361,24 +1412,23 @@ class BayutConnector(models.Model):
         msg = _(
             "Lead pull (%(frm)s to %(to)s): %(fetched)d received from Bayut, %(created)d new lead(s) created, "
             "%(attached)d added to existing leads, %(skipped)d already in Odoo, %(failed)d failed.",
-            frm=date_from.isoformat(), to=today.isoformat(), fetched=fetched, **totals,
+            frm=date_from.isoformat(), to=date_to.isoformat(), fetched=fetched, **totals,
         )
         if errors:
-            msg = f"{msg} " + _("Errors: %s", " | ".join(errors))
-        # Quiet runs (nothing new, no error) are not logged, to keep Sync Logs readable
-        if errors or totals["created"] or totals["attached"] or totals["failed"] or first_run:
-            LogModel.create({
-                "connector_id": connector.id,
-                "sync_datetime": sync_start,
-                "sync_type": "leads",
-                "status": "success" if ok_run and not totals["failed"] else "error",
-                "leads_created": totals["created"],
-                "message": msg,
-            })
+            msg = f"{msg}\n" + _("Bayut API errors: %s", " | ".join(errors))
+        if lead_errors:
+            msg = f"{msg}\n" + _("Failed leads: %s", " | ".join(lead_errors[:10]))
+        status = "success" if ok_run and not totals["failed"] else "error"
         return {
             "status": "success" if ok_run else "error",
             "leads_created": totals["created"],
             "message": msg,
+            "log": {
+                "status": status,
+                "leads_created": totals["created"],
+                "message": msg,
+                "no_change": status == "success" and not (totals["created"] or totals["attached"]),
+            },
         }
 
     # =========================================================================
@@ -1400,17 +1450,30 @@ class BayutConnector(models.Model):
 
     def action_sync_now(self):
         """Manual trigger from the connector form view to sync leads."""
-        res = self.cron_sync_leads()
-        notif_type = "success" if res.get("status") == "success" else "warning"
+        res = self.cron_sync_leads(trigger="manual")
+        return self._lead_pull_notification(res)
+
+    @api.model
+    def _lead_pull_notification(self, res):
+        ok = res.get("status") == "success"
         return {
             "type": "ir.actions.client",
             "tag": "display_notification",
             "params": {
                 "title": _("Bayut Lead Sync"),
                 "message": res.get("message", ""),
-                "type": notif_type,
-                "sticky": False,
+                "type": "success" if ok else "warning",
+                "sticky": not ok,
             },
+        }
+
+    def action_open_lead_pull_wizard(self):
+        return {
+            "name": _("Pull Bayut Leads for a Period"),
+            "type": "ir.actions.act_window",
+            "res_model": "bayut.lead.pull.wizard",
+            "view_mode": "form",
+            "target": "new",
         }
 
     def action_sync_listings_now(self):

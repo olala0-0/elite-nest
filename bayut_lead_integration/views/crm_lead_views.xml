@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
+    <!-- ================================================================== -->
+    <!-- CRM lead form (users with Sales access): Bayut tab + buttons        -->
+    <!-- ================================================================== -->
     <record id="crm_lead_view_form_inherit_bayut" model="ir.ui.view">
         <field name="name">crm.lead.view.form.inherit.bayut</field>
         <field name="model">crm.lead</field>
@@ -7,17 +10,52 @@
         <field name="arch" type="xml">
             <xpath expr="//notebook" position="inside">
                 <page string="Bayut Integration" name="bayut_integration"
-                      groups="bayut_lead_integration.group_bayut_user"
-                      invisible="not bayut_lead_id and not bayut_lead_type and not bayut_property_ref and not bayut_listing_id">
+                      groups="bayut_lead_integration.group_bayut_agent"
+                      invisible="not bayut_lead_id">
                     <group>
-                        <group string="Bayut Lead Metadata">
+                        <group string="Bayut Lead">
                             <field name="bayut_lead_id"/>
                             <field name="bayut_lead_type"/>
+                            <field name="bayut_received_at"/>
                             <field name="bayut_property_ref"/>
-                            <field name="bayut_listing_id"/>
+                            <field name="bayut_listing_id" groups="bayut_lead_integration.group_bayut_manager"/>
+                            <field name="bayut_contact_link" widget="url"/>
+                            <field name="bayut_delivery_status" invisible="not bayut_delivery_status"/>
+                            <field name="bayut_delivery_status_at" invisible="not bayut_delivery_status"/>
+                            <field name="bayut_activity_ids" invisible="not bayut_activity_ids"/>
+                        </group>
+                        <group string="Routing &amp; Response">
+                            <field name="bayut_routing_note"/>
+                            <field name="bayut_response_state" widget="badge"
+                                   decoration-success="bayut_response_state == 'done'"
+                                   decoration-warning="bayut_response_state in ('waiting', 'reminded')"
+                                   decoration-danger="bayut_response_state == 'escalated'"/>
+                            <field name="bayut_late_import" invisible="not bayut_late_import"/>
+                            <field name="bayut_assigned_at"/>
+                            <field name="bayut_first_contact_at"/>
+                            <field name="bayut_contacted_source" invisible="not bayut_first_contact_at"/>
+                            <field name="bayut_first_contact_user_id" invisible="not bayut_first_contact_at"/>
+                            <field name="bayut_response_minutes" invisible="not bayut_first_contact_at"/>
                         </group>
                     </group>
                 </page>
+            </xpath>
+            <xpath expr="//header" position="inside">
+                <field name="bayut_is_whatsapp" invisible="1"/>
+                <field name="bayut_reply_url" invisible="1"/>
+                <button name="action_bayut_reply_whatsapp" type="object" string="Reply on WhatsApp"
+                        class="btn-primary" icon="fa-whatsapp"
+                        invisible="not bayut_lead_id or not bayut_reply_url"/>
+                <button name="action_bayut_first_contact" type="object" string="First Contact Made"
+                        class="btn-secondary" icon="fa-phone"
+                        invisible="not bayut_lead_id or bayut_first_contact_at or not active"/>
+            </xpath>
+            <xpath expr="//field[@name='user_id']" position="after">
+                <field name="bayut_response_state" widget="badge" string="Bayut Response"
+                       invisible="not bayut_response_state"
+                       decoration-success="bayut_response_state == 'done'"
+                       decoration-warning="bayut_response_state in ('waiting', 'reminded')"
+                       decoration-danger="bayut_response_state == 'escalated'"/>
             </xpath>
         </field>
     </record>
@@ -31,7 +69,6 @@
                 <field name="bayut_lead_id"/>
                 <field name="bayut_property_ref"/>
                 <field name="bayut_lead_type"/>
-                <field name="bayut_listing_id" groups="bayut_lead_integration.group_bayut_user"/>
             </xpath>
             <xpath expr="//search" position="inside">
                 <separator/>
@@ -40,19 +77,212 @@
         </field>
     </record>
 
+    <!-- ================================================================== -->
+    <!-- Bayut Integration app: own views, usable without any Sales access   -->
+    <!-- (no pipeline, tags or lead-scoring widgets)                         -->
+    <!-- ================================================================== -->
+    <record id="crm_lead_view_search_bayut" model="ir.ui.view">
+        <field name="name">crm.lead.view.search.bayut</field>
+        <field name="model">crm.lead</field>
+        <field name="mode">primary</field>
+        <field name="priority">99</field>
+        <field name="arch" type="xml">
+            <search string="Bayut Leads">
+                <field name="name" string="Lead"
+                       filter_domain="['|', '|', '|', ('name', 'ilike', self), ('contact_name', 'ilike', self), ('phone', 'ilike', self), ('email_from', 'ilike', self)]"/>
+                <field name="bayut_lead_id"/>
+                <field name="bayut_property_ref"/>
+                <field name="user_id"/>
+                <filter string="My Leads" name="my_leads" domain="[('user_id', '=', uid)]"/>
+                <separator/>
+                <filter string="Waiting for First Contact" name="bayut_waiting"
+                        domain="[('bayut_response_state', 'in', ('waiting', 'reminded', 'escalated'))]"/>
+                <filter string="Escalated" name="bayut_escalated" domain="[('bayut_response_state', '=', 'escalated')]"/>
+                <filter string="Late imports" name="bayut_late" domain="[('bayut_late_import', '=', True)]"/>
+                <filter string="Contacted" name="bayut_contacted" domain="[('bayut_first_contact_at', '!=', False)]"/>
+                <filter string="Contacted via Bayut" name="bayut_contacted_bayut" domain="[('bayut_contacted_source', '=', 'bayut')]"/>
+                <filter string="Contacted manually" name="bayut_contacted_manual" domain="[('bayut_contacted_source', '=', 'manual')]"/>
+                <separator/>
+                <filter string="WhatsApp" name="bayut_whatsapp" domain="[('bayut_lead_type', '=ilike', 'whatsapp')]"/>
+                <filter string="Phone" name="bayut_phone" domain="[('bayut_lead_type', '=ilike', 'call')]"/>
+                <filter string="Email" name="bayut_email" domain="[('bayut_lead_type', '=ilike', 'email')]"/>
+                <separator/>
+                <filter string="Archived without contact" name="bayut_archived_no_contact"
+                        domain="[('active', '=', False), ('bayut_first_contact_at', '=', False)]"/>
+                <filter string="Archived / Lost" name="bayut_archived" domain="[('active', '=', False)]"/>
+                <separator/>
+                <filter string="Received on Bayut" name="bayut_received_at" date="bayut_received_at"/>
+                <group>
+                    <filter string="Salesperson" name="group_user" context="{'group_by': 'user_id'}"/>
+                    <filter string="Response Status" name="group_response" context="{'group_by': 'bayut_response_state'}"/>
+                    <filter string="Contacted Via" name="group_contacted_via" context="{'group_by': 'bayut_contacted_source'}"/>
+                    <filter string="Bayut Status" name="group_delivery" context="{'group_by': 'bayut_delivery_status'}"/>
+                    <filter string="Channel" name="group_type" context="{'group_by': 'bayut_lead_type'}"/>
+                    <filter string="Received" name="group_received" context="{'group_by': 'bayut_received_at:day'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="crm_lead_view_list_bayut" model="ir.ui.view">
+        <field name="name">crm.lead.view.list.bayut</field>
+        <field name="model">crm.lead</field>
+        <field name="mode">primary</field>
+        <field name="priority">99</field>
+        <field name="arch" type="xml">
+            <list string="Bayut Leads" create="0" sample="0"
+                  decoration-danger="bayut_response_state == 'escalated'"
+                  decoration-warning="bayut_response_state == 'reminded'"
+                  decoration-muted="not active">
+                <field name="active" column_invisible="1"/>
+                <field name="bayut_reply_url" column_invisible="1"/>
+                <field name="bayut_received_at"/>
+                <field name="name"/>
+                <field name="contact_name" optional="show"/>
+                <field name="phone" optional="show"/>
+                <field name="email_from" optional="hide"/>
+                <field name="bayut_lead_type" optional="show" string="Channel"/>
+                <field name="bayut_property_ref" optional="show"/>
+                <field name="user_id" widget="many2one_avatar_user"/>
+                <field name="bayut_routing_note" optional="hide"/>
+                <field name="bayut_delivery_status" optional="show" widget="badge"
+                       decoration-success="bayut_delivery_status == 'agent_contacted_lead'"
+                       decoration-info="bayut_delivery_status in ('sent', 'delivered')"/>
+                <field name="bayut_response_state" widget="badge"
+                       decoration-success="bayut_response_state == 'done'"
+                       decoration-warning="bayut_response_state in ('waiting', 'reminded')"
+                       decoration-danger="bayut_response_state == 'escalated'"/>
+                <field name="bayut_contacted_source" optional="show"/>
+                <field name="bayut_first_contact_at" optional="hide"/>
+                <field name="bayut_response_minutes" optional="show"/>
+                <field name="company_id" optional="hide" groups="base.group_multi_company"/>
+                <field name="create_date" optional="hide" string="Imported On"/>
+                <button name="action_bayut_reply_whatsapp" type="object" string="Reply" icon="fa-whatsapp"
+                        class="btn-link text-success" invisible="not bayut_reply_url"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="crm_lead_view_form_bayut" model="ir.ui.view">
+        <field name="name">crm.lead.view.form.bayut</field>
+        <field name="model">crm.lead</field>
+        <field name="mode">primary</field>
+        <field name="priority">99</field>
+        <field name="arch" type="xml">
+            <form string="Bayut Lead" create="0">
+                <field name="active" invisible="1"/>
+                <field name="bayut_lead_id" invisible="1"/>
+                <field name="bayut_is_whatsapp" invisible="1"/>
+                <field name="bayut_reply_url" invisible="1"/>
+                <field name="bayut_reply_tracked" invisible="1"/>
+                <field name="bayut_can_reassign" invisible="1"/>
+                <header>
+                    <button name="action_bayut_reply_whatsapp" type="object" string="Reply on WhatsApp"
+                            class="btn-primary" icon="fa-whatsapp" invisible="not bayut_reply_url"/>
+                    <button name="action_bayut_first_contact" type="object" string="First Contact Made"
+                            class="btn-secondary" icon="fa-phone"
+                            invisible="bayut_first_contact_at or not active"/>
+                    <button name="%(crm.crm_lead_lost_action)d" type="action" string="Mark Lost"
+                            invisible="not active"/>
+                    <button name="action_restore" type="object" string="Restore"
+                            groups="bayut_lead_integration.group_bayut_manager" invisible="active"/>
+                </header>
+                <sheet>
+                    <widget name="web_ribbon" title="Archived" bg_color="text-bg-danger" invisible="active"/>
+                    <div class="oe_title">
+                        <h1><field name="name" placeholder="Lead"/></h1>
+                    </div>
+                    <div class="alert alert-info mb-2" role="alert"
+                         invisible="not bayut_reply_url or bayut_reply_tracked">
+                        No Bayut contact link on this lead: "Reply on WhatsApp" opens WhatsApp directly
+                        and Bayut will not record the reply.
+                    </div>
+                    <group>
+                        <group string="Enquirer">
+                            <field name="contact_name"/>
+                            <field name="partner_id" options="{'no_quick_create': True}"/>
+                            <field name="phone" widget="phone"/>
+                            <field name="email_from" widget="email"/>
+                        </group>
+                        <group string="Assignment">
+                            <field name="user_id" widget="many2one_avatar_user" readonly="not bayut_can_reassign"
+                                   options="{'no_create': True}"/>
+                            <field name="team_id" readonly="not bayut_can_reassign" options="{'no_create': True}"/>
+                            <field name="bayut_routing_note"/>
+                            <field name="company_id" groups="base.group_multi_company" readonly="1"/>
+                            <field name="lost_reason_id" invisible="active" readonly="1"/>
+                        </group>
+                        <group string="Bayut">
+                            <field name="bayut_lead_type" string="Channel"/>
+                            <field name="bayut_received_at"/>
+                            <field name="bayut_property_ref"/>
+                            <field name="bayut_listing_id" groups="bayut_lead_integration.group_bayut_manager"/>
+                            <field name="bayut_contact_link" widget="url" invisible="not bayut_contact_link"/>
+                            <field name="bayut_delivery_status" widget="badge" invisible="not bayut_delivery_status"
+                                   decoration-success="bayut_delivery_status == 'agent_contacted_lead'"
+                                   decoration-info="bayut_delivery_status in ('sent', 'delivered')"/>
+                            <field name="bayut_delivery_status_at" invisible="not bayut_delivery_status"/>
+                        </group>
+                        <group string="Response">
+                            <field name="bayut_response_state" widget="badge"
+                                   decoration-success="bayut_response_state == 'done'"
+                                   decoration-warning="bayut_response_state in ('waiting', 'reminded')"
+                                   decoration-danger="bayut_response_state == 'escalated'"/>
+                            <field name="bayut_late_import" invisible="not bayut_late_import"/>
+                            <field name="bayut_assigned_at"/>
+                            <field name="bayut_first_contact_at"/>
+                            <field name="bayut_contacted_source" invisible="not bayut_first_contact_at"/>
+                            <field name="bayut_first_contact_user_id" invisible="not bayut_first_contact_at"/>
+                            <field name="bayut_response_minutes" invisible="not bayut_first_contact_at"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Enquiry" name="enquiry">
+                            <field name="description" placeholder="Enquiry details"/>
+                        </page>
+                    </notebook>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="bayut_first_contact_wizard_view_form" model="ir.ui.view">
+        <field name="name">bayut.first.contact.wizard.view.form</field>
+        <field name="model">bayut.first.contact.wizard</field>
+        <field name="arch" type="xml">
+            <form string="First Contact Made">
+                <p class="text-muted">
+                    Bayut has not reported that you contacted this WhatsApp enquirer. Describe how you
+                    contacted them. The lead will show "Contacted Via: Manual" and stops escalating.
+                </p>
+                <field name="lead_id" invisible="1"/>
+                <field name="note" placeholder="e.g. Replied from my own WhatsApp at 14:10, sent brochure and floor plan."/>
+                <footer>
+                    <button name="action_confirm" string="Mark as Contacted" type="object" class="btn-primary"/>
+                    <button string="Cancel" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
     <!-- Action to view Bayut CRM Leads inside the standalone Bayut app -->
     <record id="action_bayut_crm_leads" model="ir.actions.act_window">
         <field name="name">Bayut Leads</field>
         <field name="res_model">crm.lead</field>
-        <field name="view_mode">list,kanban,form</field>
+        <field name="view_mode">list,form</field>
+        <field name="view_ids" eval="[(5, 0, 0),
+            (0, 0, {'view_mode': 'list', 'view_id': ref('crm_lead_view_list_bayut')}),
+            (0, 0, {'view_mode': 'form', 'view_id': ref('crm_lead_view_form_bayut')})]"/>
+        <field name="search_view_id" ref="crm_lead_view_search_bayut"/>
         <field name="domain">[('bayut_lead_id', '!=', False)]</field>
-        <field name="context">{'search_default_bayut_leads': 1}</field>
+        <field name="context">{'default_type': 'lead'}</field>
         <field name="help" type="html">
             <p class="o_view_nocontent_smiling_face">
-                No Bayut leads imported yet.
+                No Bayut leads yet.
             </p>
             <p>
-                Leads from Bayut are automatically imported every 10 minutes or when you click <b>Sync Leads Now</b> in the Connector Hub.
+                Bayut and dubizzle leads arrive by webhook in real time and are pulled every 10 minutes as backup.
             </p>
         </field>
     </record>

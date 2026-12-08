@@ -50,4 +50,22 @@
         <field name="interval_type">minutes</field>
         <field name="active" eval="True"/>
     </record>
+
+    <!-- Every 5 minutes: remind agents / alert the manager about Bayut leads without first contact -->
+    <record id="ir_cron_bayut_lead_response" model="ir.cron">
+        <field name="name">Bayut: Lead Response Check</field>
+        <field name="model_id" ref="crm.model_crm_lead"/>
+        <field name="state">code</field>
+        <field name="code">model._bayut_cron_check_response()</field>
+        <field name="interval_number">5</field>
+        <field name="interval_type">minutes</field>
+        <field name="active" eval="True"/>
+    </record>
+
+    <!-- Bayut puts the agency account's email on every phone lead: never route by it.
+         noupdate: once edited in Settings, upgrades keep the user's value. -->
+    <record id="config_param_routing_ignore_agent_emails" model="ir.config_parameter">
+        <field name="key">bayut_lead_integration.routing_ignore_agent_emails</field>
+        <field name="value">aneela.bibi@elitenest.ae</field>
+    </record>
 </odoo>

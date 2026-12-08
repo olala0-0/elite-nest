@@ -1,76 +1,78 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
+    <record id="bayut_lead_pull_wizard_view_form" model="ir.ui.view">
+        <field name="name">bayut.lead.pull.wizard.view.form</field>
+        <field name="model">bayut.lead.pull.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Pull Bayut Leads for a Period">
+                <p class="text-muted">
+                    Asks Bayut for every phone and WhatsApp lead created in this period.
+                    Leads already in Odoo are skipped, so running it again is safe.
+                    The result is written to Sync Logs.
+                </p>
+                <group>
+                    <field name="date_from"/>
+                    <field name="date_to"/>
+                </group>
+                <footer>
+                    <button name="action_pull" string="Pull Leads" type="object" class="btn-primary"/>
+                    <button string="Cancel" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
     <record id="bayut_connector_view_form" model="ir.ui.view">
         <field name="name">bayut.connector.view.form</field>
         <field name="model">bayut.connector</field>
         <field name="arch" type="xml">
             <form string="Bayut Profolio Connector Hub" create="0" delete="0">
-                <header>
-                    <button name="action_test_connection"
-                            string="Test Connection"
-                            type="object"
-                            class="btn-secondary"
-                            icon="fa-plug"/>
-                    <button name="action_sync_listings_now"
-                            string="Refresh from Bayut"
-                            type="object"
-                            class="btn-primary"
-                            icon="fa-cloud-upload"/>
-                    <button name="action_sync_now"
-                            string="Sync Leads Now"
-                            type="object"
-                            class="btn-primary"
-                            icon="fa-download"/>
-                    <button name="action_import_from_odoo_properties"
-                            string="Import Units from Property Management"
-                            type="object"
-                            class="btn-secondary"
-                            icon="fa-building-o"/>
+                <field name="is_bayut_admin" invisible="1"/>
+                <header groups="bayut_lead_integration.group_bayut_user">
+                    <button name="action_test_connection" string="Test Connection" type="object"
+                            class="btn-secondary" icon="fa-plug"/>
+                    <button name="action_sync_listings_now" string="Refresh from Bayut" type="object"
+                            class="btn-primary" icon="fa-cloud-upload"/>
+                    <button name="action_sync_now" string="Sync Leads Now" type="object"
+                            class="btn-primary" icon="fa-download"/>
+                    <button name="action_open_lead_pull_wizard" string="Pull Leads for Dates" type="object"
+                            class="btn-secondary" icon="fa-calendar"/>
+                    <button name="action_import_from_odoo_properties" string="Import Units from Property Management"
+                            type="object" class="btn-secondary" icon="fa-building-o"/>
                 </header>
                 <sheet>
                     <div class="oe_button_box" name="button_box">
-                        <button name="action_view_listings"
-                                type="object"
-                                class="oe_stat_button"
-                                icon="fa-home">
+                        <button name="action_view_listings" type="object" class="oe_stat_button" icon="fa-home">
                             <field name="listing_count" widget="statinfo" string="Listings"/>
                         </button>
-                        <button name="action_view_bayut_leads"
-                                type="object"
-                                class="oe_stat_button"
-                                icon="fa-star">
+                        <button name="action_view_bayut_leads" type="object" class="oe_stat_button" icon="fa-star">
                             <field name="bayut_lead_count" widget="statinfo" string="Bayut Leads"/>
                         </button>
-                        <button name="action_view_sync_logs"
-                                type="object"
-                                class="oe_stat_button"
-                                icon="fa-history">
+                        <button name="action_view_sync_logs" type="object" class="oe_stat_button" icon="fa-history">
                             <field name="log_count" widget="statinfo" string="Sync Logs"/>
                         </button>
                     </div>
 
                     <div class="oe_title">
                         <h1>
-                            <field name="name"/>
+                            <field name="name" readonly="not is_bayut_admin"/>
                         </h1>
                     </div>
 
                     <group>
                         <group string="Bayut Listing API (Profolio Inventory)">
-                            <field name="listing_api_url"/>
-                            <field name="listing_api_key" password="True"/>
+                            <field name="listing_api_url" readonly="not is_bayut_admin"/>
+                            <field name="listing_api_key" password="True" groups="bayut_lead_integration.group_bayut_user"/>
                             <field name="xml_feed_url" widget="CopyClipboardChar" readonly="1"/>
                             <field name="json_feed_url" widget="CopyClipboardChar" readonly="1"/>
                             <field name="last_listing_sync" readonly="1"/>
                         </group>
-                        <group string="Bayut Leads API &amp; CRM Assignment">
-                            <field name="api_url"/>
-                            <field name="api_key" password="True"/>
+                        <group string="Bayut Leads API">
+                            <field name="api_url" readonly="not is_bayut_admin"/>
+                            <field name="api_key" password="True" groups="bayut_lead_integration.group_bayut_user"/>
                             <field name="webhook_url" widget="CopyClipboardChar" readonly="1"/>
                             <field name="dubizzle_webhook_url" widget="CopyClipboardChar" readonly="1"/>
-                            <field name="default_team_id"/>
-                            <field name="default_user_id"/>
-                            <field name="sync_interval"/>
+                            <field name="sync_interval" readonly="not is_bayut_admin"/>
                             <field name="last_sync" readonly="1"/>
                         </group>
                     </group>
@@ -83,6 +85,7 @@
                                       decoration-danger="status == 'error'">
                                     <field name="sync_datetime"/>
                                     <field name="sync_type" widget="badge"/>
+                                    <field name="trigger" optional="show"/>
                                     <field name="status" widget="badge"
                                            decoration-success="status == 'success'"
                                            decoration-danger="status == 'error'"/>
@@ -91,6 +94,36 @@
                                     <field name="message"/>
                                 </list>
                             </field>
+                        </page>
+                        <page string="Settings" name="bayut_settings" groups="bayut_lead_integration.group_bayut_user">
+                            <group>
+                                <group string="Lead Routing">
+                                    <field name="cfg_company_id" options="{'no_create': True}"/>
+                                    <field name="default_team_id" options="{'no_create': True}"/>
+                                    <field name="default_user_id" options="{'no_create': True}"/>
+                                    <field name="cfg_ignore_agent_emails" placeholder="agency@example.com, other@example.com"/>
+                                    <div colspan="2" class="text-muted small">
+                                        Order: listing agent, then the Odoo user matching Bayut's agent email
+                                        (not for phone leads, not for ignored emails), then Bayut Agents of the
+                                        Bayut Team in turn, then the Default Salesperson.
+                                    </div>
+                                </group>
+                                <group string="Response &amp; Escalation">
+                                    <field name="cfg_reminder_minutes"/>
+                                    <field name="cfg_escalation_minutes"/>
+                                    <field name="cfg_manager_id" options="{'no_create': True}"/>
+                                    <field name="cfg_escalation_start" widget="float_time"/>
+                                    <field name="cfg_escalation_end" widget="float_time"/>
+                                    <div colspan="2" class="text-muted small">
+                                        Agent reminders run 24/7. Manager escalations are sent only between these
+                                        hours (Asia/Dubai); a lead due outside them escalates when the window opens.
+                                    </div>
+                                </group>
+                                <group string="Push API Secrets">
+                                    <field name="cfg_push_secret" password="True" groups="bayut_lead_integration.group_bayut_user"/>
+                                    <field name="cfg_dubizzle_push_secret" password="True" groups="bayut_lead_integration.group_bayut_user"/>
+                                </group>
+                            </group>
                         </page>
                     </notebook>
                 </sheet>

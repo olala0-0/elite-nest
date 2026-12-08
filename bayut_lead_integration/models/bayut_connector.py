@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from odoo import api, fields, models, _
+from odoo.exceptions import UserError
 
 _logger = logging.getLogger(__name__)
 
@@ -25,7 +26,16 @@ OLD_LISTING_API_URLS = ("https://api.bayut.com/v1/listings",)
 PLACEHOLDER_LEADS_HOSTS = ("leads-api.bayut.com",)
 
 # Lead pull (backup to the push webhook)
-PULL_CHANNELS = ("phone", "whatsapp")
+# TruLeads (is_lead=1) of every channel. WhatsApp is asked twice: with target=listing (rows carry
+# listing_details = listing reference, needed for routing) and without target (also returns
+# enquiries sent from the agent's profile page, but without listing_details). Leads seen twice
+# are de-duplicated by id. is_lead=0 rows are anonymous click events and are never imported.
+PULL_QUERIES = (("phone", None), ("whatsapp", "listing"), ("whatsapp", None), ("email", None))
+PULL_CHANNELS = tuple(dict.fromkeys(ch for ch, _t in PULL_QUERIES))
+DELIVERY_SYNC_DAYS = 7        # 5-minute check: Bayut WhatsApp status of leads from the last N days
+BAYUT_LOCAL_UTC_OFFSET = timedelta(hours=4)   # Bayut date_time values are Dubai time (no DST)
+PARAM_ROUND_ROBIN = "bayut_lead_integration.round_robin_last_user_id"
+PARAM_IGNORED_AGENT_EMAILS = "bayut_lead_integration.routing_ignore_agent_emails"   # default set in data XML
 PULL_PER_PAGE = 100
 PULL_LOOKBACK_DAYS = 3        # re-pull recent days: Bayut backfills enriched data after creation
 PULL_INITIAL_DAYS = 60        # first run: recover leads received before the webhook was registered
@@ -39,7 +49,8 @@ PUSH_PORTALS = {
 }
 
 INTENT_SIGNAL_TYPES = {"phone_view", "sms_click"}
-INTENT_SIGNAL_NOTE = _(
+# Plain text: a module-level _() runs at import time, with no language, and logs a warning.
+INTENT_SIGNAL_NOTE = (
     "Note: This is an intent signal (user viewed phone number or clicked SMS on Bayut), not a full lead."
 )
 
@@ -63,6 +74,7 @@ class BayutConnector(models.Model):
     )
     api_key = fields.Char(
         string="Bayut Leads API Key",
+        groups="bayut_lead_integration.group_bayut_user",
         help="Bearer API token used for Bayut Leads API authentication.",
     )
     listing_api_url = fields.Char(
@@ -72,11 +84,14 @@ class BayutConnector(models.Model):
     )
     listing_api_key = fields.Char(
         string="Bayut Listing API Key",
+        groups="bayut_lead_integration.group_bayut_user",
         help="Bearer API token provided by the Bayut team for Profolio Listing integration.",
     )
     default_team_id = fields.Many2one(
         comodel_name="crm.team",
-        string="Default Sales Team",
+        string="Bayut Team",
+        help="Bayut leads get this sales team. Its members who are Bayut Agents take turns "
+             "receiving leads that have no listing agent and no matching Bayut agent email.",
     )
     default_user_id = fields.Many2one(
         comodel_name="res.users",
@@ -87,6 +102,122 @@ class BayutConnector(models.Model):
         string="Sync Interval (Minutes)",
         default=10,
     )
+
+    # Settings kept in ir.config_parameter, editable here by Bayut Administrators
+    # (Odoo's Settings page needs Odoo administrator rights).
+    is_bayut_admin = fields.Boolean(compute="_compute_is_bayut_admin")
+    cfg_company_id = fields.Many2one(
+        "res.company", string="Bayut Company",
+        compute="_compute_cfg", inverse="_inverse_cfg",
+        help="Company that owns imported Bayut leads.",
+    )
+    cfg_push_secret = fields.Char(
+        string="Bayut Push Secret Key", compute="_compute_cfg", inverse="_inverse_cfg",
+        groups="bayut_lead_integration.group_bayut_user",
+        help="Secret issued by Bayut for the Push API (signature md5(secret + body)).",
+    )
+    cfg_dubizzle_push_secret = fields.Char(
+        string="dubizzle Push Secret Key", compute="_compute_cfg", inverse="_inverse_cfg",
+        groups="bayut_lead_integration.group_bayut_user",
+    )
+    cfg_reminder_minutes = fields.Integer(
+        string="Remind Agent After (min)", compute="_compute_cfg", inverse="_inverse_cfg")
+    cfg_escalation_minutes = fields.Integer(
+        string="Alert Manager After (min)", compute="_compute_cfg", inverse="_inverse_cfg")
+    cfg_manager_id = fields.Many2one(
+        "res.users", string="Escalation Manager", compute="_compute_cfg", inverse="_inverse_cfg",
+        domain=lambda self: self._bayut_manager_domain(),
+        help="Must be a Bayut Manager. Empty: the Bayut Team leader, if a Bayut Manager.",
+    )
+    cfg_escalation_start = fields.Float(
+        string="Escalate From (Dubai)", compute="_compute_cfg", inverse="_inverse_cfg",
+        help="Manager escalations are sent only between these hours (Asia/Dubai). Agent reminders run 24/7.")
+    cfg_escalation_end = fields.Float(
+        string="Escalate Until (Dubai)", compute="_compute_cfg", inverse="_inverse_cfg")
+    cfg_ignore_agent_emails = fields.Char(
+        string="Ignore these agent emails for routing", compute="_compute_cfg", inverse="_inverse_cfg",
+        help="Comma-separated. Bayut agent emails that must never decide who gets a lead (e.g. the "
+             "agency account Bayut puts on every lead). Such leads go to the rotation instead.")
+
+    @api.model
+    def _bayut_manager_domain(self):
+        group = self.env.ref("bayut_lead_integration.group_bayut_manager", raise_if_not_found=False)
+        return [("share", "=", False), ("all_group_ids", "in", group.ids if group else [])]
+
+    @api.depends_context("uid")
+    def _compute_is_bayut_admin(self):
+        is_admin = self.env.user.has_group("bayut_lead_integration.group_bayut_user")
+        for rec in self:
+            rec.is_bayut_admin = is_admin
+
+    # field -> (config parameter, type, default)
+    _CFG_PARAMS = {
+        "cfg_company_id": ("bayut_lead_integration.bayut_company_id", "m2o", False),
+        "cfg_push_secret": ("bayut_lead_integration.bayut_push_secret", "char", ""),
+        "cfg_dubizzle_push_secret": ("bayut_lead_integration.dubizzle_push_secret", "char", ""),
+        "cfg_reminder_minutes": ("bayut_lead_integration.response_reminder_minutes", "int", 15),
+        "cfg_escalation_minutes": ("bayut_lead_integration.response_escalation_minutes", "int", 30),
+        "cfg_manager_id": ("bayut_lead_integration.response_manager_id", "m2o", False),
+        "cfg_escalation_start": ("bayut_lead_integration.escalation_hour_start", "float", 9.0),
+        "cfg_escalation_end": ("bayut_lead_integration.escalation_hour_end", "float", 21.0),
+        "cfg_ignore_agent_emails": (PARAM_IGNORED_AGENT_EMAILS, "char", ""),
+    }
+
+    def _cfg_fields_readable(self):
+        # Secret fields are only computed for users allowed to read them
+        return [f for f in self._CFG_PARAMS if f in self._fields
+                and (not self._fields[f].groups or self.env.user.has_groups(self._fields[f].groups))]
+
+    def _compute_cfg(self):
+        params = self.env["ir.config_parameter"].sudo()
+        readable = set(self._cfg_fields_readable())
+        for rec in self:
+            for fname, (key, kind, default) in self._CFG_PARAMS.items():
+                if fname not in readable:
+                    rec[fname] = False
+                    continue
+                raw = params.get_param(key)
+                try:
+                    if kind == "m2o":
+                        model = self._fields[fname].comodel_name
+                        rec[fname] = self.env[model].sudo().browse(int(raw)).exists() if raw and str(raw).isdigit() else False
+                    elif kind == "int":
+                        rec[fname] = int(raw) if raw not in (None, False, "") else default
+                    elif kind == "float":
+                        rec[fname] = float(raw) if raw not in (None, False, "") else default
+                    else:
+                        rec[fname] = raw or default
+                except (TypeError, ValueError):
+                    rec[fname] = default
+
+    def _inverse_cfg(self):
+        """Nothing to do: write() saves the cfg_ fields to their parameters (only the ones sent),
+        before the ORM would get here. Kept so the fields stay editable in the form."""
+
+    def _bayut_write_cfg(self, cfg_vals):
+        """Save ONLY the given cfg_ fields (raw write values) to ir.config_parameter.
+        Fields not in `cfg_vals` are never touched, so saving one setting cannot reset another."""
+        if not cfg_vals:
+            return
+        if not self.env.su and not self.env.user.has_group("bayut_lead_integration.group_bayut_user"):
+            raise UserError(_("Only a Bayut Administrator can change Bayut settings."))
+        manager_id = cfg_vals.get("cfg_manager_id")
+        if manager_id:
+            manager = self.env["res.users"].sudo().browse(manager_id)
+            if not manager.has_group("bayut_lead_integration.group_bayut_manager"):
+                raise UserError(_("The Escalation Manager must be a Bayut Manager."))
+        params = self.env["ir.config_parameter"].sudo()
+        for fname, value in cfg_vals.items():
+            key, kind, default = self._CFG_PARAMS[fname]
+            if kind == "m2o":
+                params.set_param(key, str(int(value)) if value else "")
+            elif kind == "int":
+                params.set_param(key, str(int(value or 0)))
+            elif kind == "float":
+                params.set_param(key, str(float(value or 0.0)))
+            else:
+                params.set_param(key, (value or "").strip())
+        self.invalidate_recordset(list(cfg_vals))
 
     # Read-Only Status & Feed Endpoints
     last_sync = fields.Datetime(
@@ -176,6 +307,14 @@ class BayutConnector(models.Model):
         return connector
 
     def write(self, vals):
+        # Settings-tab fields live in ir.config_parameter: save exactly the ones sent, then
+        # keep them out of the ORM write (their compute/inverse must not rewrite the others).
+        cfg_vals = {k: vals[k] for k in vals if k in self._CFG_PARAMS}
+        if cfg_vals:
+            vals = {k: v for k, v in vals.items() if k not in cfg_vals}
+            self._bayut_write_cfg(cfg_vals)
+            if not vals:
+                return True
         res = super().write(vals)
         if not self.env.context.get("skip_param_sync"):
             params = self.env["ir.config_parameter"].sudo()
@@ -359,6 +498,23 @@ class BayutConnector(models.Model):
                 return str(value)
         return str(value)
 
+    @staticmethod
+    def _bayut_received_utc(value):
+        """Bayut timestamp -> naive UTC datetime for Odoo, or False.
+        '... UTC' (push call epoch), ISO with offset/Z (push WhatsApp), or naive Dubai time (pull)."""
+        text = str(value or "").strip()
+        if not text:
+            return False
+        try:
+            if text.endswith(" UTC"):
+                return datetime.strptime(text[:-4], "%Y-%m-%d %H:%M:%S")
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if parsed.tzinfo:
+            return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed - BAYUT_LOCAL_UTC_OFFSET
+
     @api.model
     def _parse_lead(self, raw_lead, portal=None):
         """Normalize one Bayut / dubizzle lead into a flat dict used by Odoo CRM.
@@ -457,6 +613,8 @@ class BayutConnector(models.Model):
             "agent_email": s(agent.get("email")),
             "agent_phone": s(agent.get("phone_number") or agent.get("phone")),
             "call_info": call_info,
+            "delivery": raw_lead.get("delivery_notifications") if isinstance(
+                raw_lead.get("delivery_notifications"), list) else [],
             "created_at": self._format_timestamp(
                 raw_lead.get("received_at")
                 or call.get("pickup_timestamp")
@@ -523,6 +681,8 @@ class BayutConnector(models.Model):
             "agent_email": s(agent.get("email")),
             "agent_phone": s(agent.get("phone")),
             "call_info": call_info,
+            "delivery": item.get("delivery_notifications") if isinstance(
+                item.get("delivery_notifications"), list) else [],
             "created_at": s(lead.get("date_time")),
         }
 
@@ -535,6 +695,48 @@ class BayutConnector(models.Model):
             [("share", "=", False), "|", ("login", "=ilike", agent_email), ("email", "=ilike", agent_email)],
             limit=1,
         )
+
+    @api.model
+    def _bayut_ignored_agent_emails(self):
+        """Lower-case emails listed in Settings > 'Ignore these agent emails for routing'."""
+        raw = self.env["ir.config_parameter"].sudo().get_param(PARAM_IGNORED_AGENT_EMAILS) or ""
+        return {e.strip().lower() for e in re.split(r"[,;\s]+", raw) if e.strip()}
+
+    @api.model
+    def _bayut_route_user(self, listing, bayut_agent_user, cfg, lead_type=None, agent_email=None):
+        """Owner of a new Bayut lead -> (res.users, reason).
+        1. the agent of the matching Bayut listing in Odoo;
+        2. the Odoo user whose email matches Bayut's agent_details.email - never for phone leads
+           (Bayut puts the agency account on all of them) and never for ignored emails;
+        3. round-robin over the Bayut Team members who are Bayut Agents;
+        4. the Default Salesperson."""
+        Users = self.env["res.users"].sudo()
+        if listing and listing.agent_user_id and listing.agent_user_id.active:
+            return listing.agent_user_id, _("Listing agent (%s)", listing.reference_number)
+        email_ok = (lead_type or "").lower() != "call" \
+            and (agent_email or "").strip().lower() not in self._bayut_ignored_agent_emails()
+        if email_ok and bayut_agent_user and bayut_agent_user.active:
+            return bayut_agent_user, _("Bayut agent email")
+        team = self.env["crm.team"].sudo().browse(cfg.get("team_id") or 0).exists()
+        agent_group = self.env.ref("bayut_lead_integration.group_bayut_agent", raise_if_not_found=False)
+        members = team.member_ids.filtered(
+            lambda u: u.active and not u.share and agent_group and agent_group in u.all_group_ids
+        ).sorted("id") if team else Users
+        if cfg.get("company_id"):
+            members = members.filtered(lambda u: cfg["company_id"] in u.company_ids.ids)
+        if members:
+            params = self.env["ir.config_parameter"].sudo()
+            # Lock the counter row so two leads arriving together do not get the same agent
+            self.env.cr.execute("SELECT id FROM ir_config_parameter WHERE key = %s FOR UPDATE",
+                                [PARAM_ROUND_ROBIN])
+            last = params.get_param(PARAM_ROUND_ROBIN)
+            last_id = int(last) if last and str(last).isdigit() else 0
+            nxt = members.filtered(lambda u: u.id > last_id)[:1] or members[:1]
+            params.set_param(PARAM_ROUND_ROBIN, str(nxt.id))
+            return nxt, _("Rotation in %s", team.name)
+        if cfg.get("user_id"):
+            return Users.browse(cfg["user_id"]).exists(), _("Default salesperson")
+        return Users, _("Unassigned")
 
     @api.model
     def _build_lead_description(self, parsed):
@@ -1156,6 +1358,8 @@ class BayutConnector(models.Model):
         leads_skipped = 0
         leads_attached = 0
         leads_failed = 0
+        leads_ignored = 0
+        lead_errors = []
         LeadModel = self.env["crm.lead"].sudo()
 
         for raw_item in raw_leads:
@@ -1177,12 +1381,31 @@ class BayutConnector(models.Model):
                 #    or was already attached to one as extra activity (push + pull overlap)
                 if bayut_lead_id:
                     existing_by_id = LeadModel.with_context(active_test=False).search(
-                        ["|", ("bayut_lead_id", "=", bayut_lead_id),
+                        ["|", ("bayut_lead_id", "=ilike", bayut_lead_id),
                          ("bayut_activity_ids", "ilike", f"|{bayut_lead_id}|")], limit=1
                     )
                     if existing_by_id:
                         leads_skipped += 1
+                        if (existing_by_id.bayut_lead_id or "").lower() == bayut_lead_id.lower():
+                            # Seen again: back-fill what the first import may have missed, and
+                            # apply Bayut's latest WhatsApp status (may mark the lead contacted)
+                            refresh = {}
+                            received = self._bayut_received_utc(created_at)
+                            if received and not existing_by_id.bayut_received_at:
+                                refresh["bayut_received_at"] = received
+                            if parsed.get("contact_link") and not existing_by_id.bayut_contact_link:
+                                refresh["bayut_contact_link"] = parsed["contact_link"]
+                            if refresh:
+                                existing_by_id.with_context(bayut_skip_reassign=True).write(refresh)
+                            if parsed.get("delivery"):
+                                with self.env.cr.savepoint():
+                                    existing_by_id._bayut_apply_delivery(parsed["delivery"])
                         continue
+
+                # Anonymous click events (no name, phone or email) cannot be followed up
+                if not (phone or email or client_name):
+                    leads_ignored += 1
+                    continue
 
                 # 2. Partner & Existing Lead Matching by email or phone
                 partner = self._find_matching_partner(email, phone, client_name=client_name)
@@ -1214,12 +1437,9 @@ class BayutConnector(models.Model):
                 # 3. Build description, title and salesperson
                 matched_listing = self._find_matching_bayut_listing(property_ref)
                 agent_user = self._find_agent_user(parsed.get("agent_email"))
-                if agent_user:
-                    user_id = agent_user.id
-                elif matched_listing and matched_listing.agent_user_id:
-                    user_id = matched_listing.agent_user_id.id
-                else:
-                    user_id = cfg["user_id"] or False
+                route_user, route_note = self._bayut_route_user(
+                    matched_listing, agent_user, cfg, lead_type=lead_type, agent_email=parsed.get("agent_email"))
+                user_id = route_user.id or False
 
                 who = client_name or phone or email or _("Unknown enquirer")
                 title_ref = property_ref if property_ref != "N/A" else who
@@ -1235,6 +1455,9 @@ class BayutConnector(models.Model):
                     "bayut_lead_type": lead_type,
                     "bayut_property_ref": property_ref,
                     "bayut_listing_id": matched_listing.id if matched_listing else False,
+                    "bayut_received_at": self._bayut_received_utc(created_at),
+                    "bayut_routing_note": route_note,
+                    "bayut_contact_link": parsed.get("contact_link") or False,
                 }
 
                 if partner:
@@ -1253,17 +1476,32 @@ class BayutConnector(models.Model):
                     new_lead = LeadModel.create(lead_vals)
                 if lead_type in INTENT_SIGNAL_TYPES:
                     new_lead.message_post(body=INTENT_SIGNAL_NOTE)
+                # First-contact activity, response clock and new-lead alert (never blocks the import)
+                try:
+                    with self.env.cr.savepoint():
+                        new_lead._bayut_start_response_clock()
+                        if parsed.get("delivery"):
+                            new_lead._bayut_apply_delivery(parsed["delivery"])
+                except Exception as clock_exc:
+                    _logger.exception("Could not start the response clock for lead %s", new_lead.id)
+                    lead_errors.append(f"{bayut_lead_id or new_lead.id}: imported, but no first-contact "
+                                       f"activity/alert: {type(clock_exc).__name__}: {str(clock_exc)[:200]}")
 
                 leads_created += 1
             except Exception as item_exc:
                 leads_failed += 1
                 _logger.exception("Failed to import individual Bayut lead %s: %s", raw_item, item_exc)
+                ref = ""
+                if isinstance(raw_item, dict):
+                    lead_part = raw_item.get("lead") if isinstance(raw_item.get("lead"), dict) else raw_item
+                    ref = lead_part.get("id") or lead_part.get("lead_id") or ""
+                lead_errors.append(f"{ref or '?'}: {type(item_exc).__name__}: {str(item_exc)[:300]}")
 
         counts = {"created": leads_created, "attached": leads_attached,
-                  "skipped": leads_skipped, "failed": leads_failed}
+                  "skipped": leads_skipped, "failed": leads_failed, "ignored": leads_ignored}
         if not write_log:
             return {"status": "error" if leads_failed else "success", "leads_created": leads_created,
-                    "counts": counts, "message": ""}
+                    "counts": counts, "errors": lead_errors, "message": ""}
 
         connector.sudo().with_context(skip_param_sync=True).write({"last_sync": sync_start})
 
@@ -1278,14 +1516,22 @@ class BayutConnector(models.Model):
         )
         if note:
             summary_msg = f"{summary_msg} {note}"
-        LogModel.create({
+        if leads_ignored:
+            summary_msg = f"{summary_msg} " + _("%d ignored: no name, phone or email.", leads_ignored)
+        if not raw_leads:
+            summary_msg = f"{summary_msg}\n" + _("No lead found in the request body: %s",
+                                                  json.dumps(payload, default=str)[:500])
+        if lead_errors:
+            summary_msg = f"{summary_msg}\n" + _("Failed leads: %s", " | ".join(lead_errors[:10]))
+        LogModel._log({
             "connector_id": connector.id,
             "sync_datetime": sync_start,
             "sync_type": "leads",
+            "trigger": "webhook" if source == "webhook" else None,
             "status": "error" if leads_failed else "success",
             "leads_created": leads_created,
             "message": summary_msg,
-        })
+        }, independent=bool(leads_failed))
         return {
             "status": "success",
             "leads_created": leads_created,
@@ -1293,64 +1539,115 @@ class BayutConnector(models.Model):
         }
 
     @api.model
-    def cron_sync_leads(self):
+    def cron_sync_leads(self, date_from=None, date_to=None, trigger="scheduled"):
         """Backup pull of Bayut leads (GET /v1/leads) next to the real-time push webhook.
 
-        Pulls phone + WhatsApp leads (is_lead=1) for the last PULL_LOOKBACK_DAYS days
-        (PULL_INITIAL_DAYS on the very first run, to recover leads received before the webhook
-        existed), page by page. Leads already received through the webhook are skipped by id.
-        Writes ONE sync log: success only when every request returned 2xx. Never raises.
+        Without dates: pulls phone + WhatsApp leads (is_lead=1) for the last PULL_LOOKBACK_DAYS
+        days (PULL_INITIAL_DAYS on the very first run). With date_from/date_to: pulls exactly that
+        period (trigger "range"). Leads already in Odoo are skipped by Bayut id.
+
+        EVERY run writes one sync log, also when nothing was new. If the run crashes, its work is
+        rolled back and the error is logged in a separate transaction, so it is never lost.
+        Never raises.
         """
         connector = self._get_connector()
+        sync_start = fields.Datetime.now()
+        Log = self.env["bayut.sync.log"]
+        base_log = {"connector_id": connector.id, "sync_datetime": sync_start,
+                    "sync_type": "leads", "trigger": trigger}
+        try:
+            with self.env.cr.savepoint():
+                res = self._pull_leads(connector, sync_start, date_from, date_to, trigger)
+        except Exception as exc:
+            _logger.exception("Bayut lead pull crashed (%s)", trigger)
+            msg = _("Lead pull crashed, nothing was imported in this run: %(type)s: %(err)s",
+                    type=type(exc).__name__, err=str(exc)[:1000])
+            Log._log({**base_log, "status": "error", "message": msg}, independent=True)
+            return {"status": "error", "leads_created": 0, "message": msg}
+        Log._log({**base_log, **res.pop("log")}, independent=res["status"] == "error")
+        return res
+
+    def _pull_leads(self, connector, sync_start, date_from, date_to, trigger):
+        """Body of cron_sync_leads. Returns the result dict plus the "log" values to write."""
         cfg = self._get_config_settings()
         params_store = self.env["ir.config_parameter"].sudo()
-        sync_start = fields.Datetime.now()
-        LogModel = self.env["bayut.sync.log"].sudo()
 
         if not cfg["api_key"]:
-            msg = _("Bayut lead pull skipped: no Bayut API token configured in Settings.")
-            LogModel.create({"connector_id": connector.id, "sync_datetime": sync_start,
-                             "sync_type": "leads", "status": "error", "message": msg})
-            return {"status": "error", "leads_created": 0, "message": msg}
+            msg = _("Bayut lead pull not run: no Bayut API token configured in Settings.")
+            return {"status": "error", "leads_created": 0, "message": msg,
+                    "log": {"status": "error", "message": msg}}
 
-        first_run = not params_store.get_param("bayut_lead_integration.leads_pull_done")
-        days = PULL_INITIAL_DAYS if first_run else PULL_LOOKBACK_DAYS
         today = fields.Date.context_today(self)
-        date_from = today - timedelta(days=days)
-        totals = {"created": 0, "attached": 0, "skipped": 0, "failed": 0}
+        first_run = False
+        if date_from:
+            date_from = fields.Date.to_date(date_from)
+            date_to = min(fields.Date.to_date(date_to) if date_to else today, today)
+            if date_from > date_to:
+                msg = _("Lead pull not run: start date %(frm)s is after end date %(to)s.",
+                        frm=date_from, to=date_to)
+                return {"status": "error", "leads_created": 0, "message": msg,
+                        "log": {"status": "error", "message": msg}}
+        else:
+            first_run = not params_store.get_param("bayut_lead_integration.leads_pull_done")
+            date_to = today
+            date_from = today - timedelta(days=PULL_INITIAL_DAYS if first_run else PULL_LOOKBACK_DAYS)
+
+        totals = {"created": 0, "attached": 0, "skipped": 0, "failed": 0, "ignored": 0}
         fetched = 0
         errors = []
+        lead_errors = []
+        bayut_ids = {}   # normalized lead id -> channel, for the reconciliation report
 
-        for channel in PULL_CHANNELS:
-            page = 1
-            while True:
-                query = {
-                    "channel": channel,
-                    "is_lead": 1,
-                    "created_from": date_from.isoformat(),
-                    "created_to": today.isoformat(),
-                    "page": page,
-                    "per_page": PULL_PER_PAGE,
-                }
-                if channel == "whatsapp":
-                    query["target"] = "listing"
-                ok, status, body = self._bayut_request("GET", cfg["api_url"], cfg["api_key"], params=query)
-                if not ok:
-                    errors.append(f"{channel} page {page}: {self._bayut_error_text(status, body)}")
-                    break
-                items = body.get("data") if isinstance(body, dict) else None
-                if not items:
-                    break
-                fetched += len(items)
-                res = self._process_incoming_leads_payload(
-                    items, source="pull", write_log=False
-                )
-                for k, v in res.get("counts", {}).items():
-                    totals[k] += v
-                meta = body.get("meta") or {}
-                if page * PULL_PER_PAGE >= int(meta.get("total") or 0) or len(items) < PULL_PER_PAGE:
-                    break
-                page += 1
+        # Long periods are asked in windows of PULL_INITIAL_DAYS days
+        windows = []
+        start = date_from
+        while start <= date_to:
+            end = min(start + timedelta(days=PULL_INITIAL_DAYS - 1), date_to)
+            windows.append((start, end))
+            start = end + timedelta(days=1)
+
+        for win_from, win_to in windows:
+            for channel, target in PULL_QUERIES:
+                page = 1
+                while True:
+                    query = {
+                        "channel": channel,
+                        "is_lead": 1,
+                        "created_from": win_from.isoformat(),
+                        "created_to": win_to.isoformat(),
+                        "page": page,
+                        "per_page": PULL_PER_PAGE,
+                    }
+                    if target:
+                        query["target"] = target
+                    ok, status, body = self._bayut_request("GET", cfg["api_url"], cfg["api_key"], params=query)
+                    if not ok:
+                        errors.append(f"{channel}{'/' + target if target else ''} {win_from}..{win_to} page {page}: "
+                                      f"{self._bayut_error_text(status, body)}")
+                        break
+                    page_items = body.get("data") if isinstance(body, dict) else None
+                    if not page_items:
+                        break
+                    # A lead already seen in this run (WhatsApp is asked twice) is processed once,
+                    # from the first answer, which carries the listing reference.
+                    items = []
+                    for it in page_items:
+                        lid = self._normalize_lead_id(((it or {}).get("lead") or {}).get("id")).lower()
+                        if lid and lid in bayut_ids:
+                            continue
+                        if lid:
+                            bayut_ids[lid] = channel
+                        items.append(it)
+                    fetched += len(items)
+                    if items:
+                        res = self._process_incoming_leads_payload(items, source="pull", write_log=False)
+                        for k, v in res.get("counts", {}).items():
+                            totals[k] += v
+                        lead_errors += res.get("errors", [])
+                    meta = body.get("meta") or {}
+                    if page * PULL_PER_PAGE >= int(meta.get("total") or 0) or len(page_items) < PULL_PER_PAGE:
+                        break
+                    page += 1
 
         ok_run = not errors
         if ok_run:
@@ -1361,25 +1658,132 @@ class BayutConnector(models.Model):
         msg = _(
             "Lead pull (%(frm)s to %(to)s): %(fetched)d received from Bayut, %(created)d new lead(s) created, "
             "%(attached)d added to existing leads, %(skipped)d already in Odoo, %(failed)d failed.",
-            frm=date_from.isoformat(), to=today.isoformat(), fetched=fetched, **totals,
+            frm=date_from.isoformat(), to=date_to.isoformat(), fetched=fetched, **totals,
         )
+        if totals["ignored"]:
+            msg = f"{msg} " + _("%d ignored: no name, phone or email.", totals["ignored"])
         if errors:
-            msg = f"{msg} " + _("Errors: %s", " | ".join(errors))
-        # Quiet runs (nothing new, no error) are not logged, to keep Sync Logs readable
-        if errors or totals["created"] or totals["attached"] or totals["failed"] or first_run:
-            LogModel.create({
-                "connector_id": connector.id,
-                "sync_datetime": sync_start,
-                "sync_type": "leads",
-                "status": "success" if ok_run and not totals["failed"] else "error",
-                "leads_created": totals["created"],
-                "message": msg,
-            })
+            msg = f"{msg}\n" + _("Bayut API errors: %s", " | ".join(errors))
+        if lead_errors:
+            msg = f"{msg}\n" + _("Failed leads: %s", " | ".join(lead_errors[:10]))
+        if trigger == "range" and ok_run:
+            msg = f"{msg}\n\n" + self._reconcile_period(date_from, date_to, bayut_ids)
+        status = "success" if ok_run and not totals["failed"] else "error"
         return {
             "status": "success" if ok_run else "error",
             "leads_created": totals["created"],
             "message": msg,
+            "log": {
+                "status": status,
+                "leads_created": totals["created"],
+                "message": msg,
+                "no_change": status == "success" and not (totals["created"] or totals["attached"]),
+            },
         }
+
+    @api.model
+    def _bayut_sync_delivery_status(self, days=DELIVERY_SYNC_DAYS):
+        """Bayut WhatsApp delivery status (sent / delivered / agent_contacted_lead) of the last
+        `days` days onto the matching Odoo leads (by Bayut lead id). Called by the 5-minute check.
+        Returns {"updated": n, "errors": [...]}; errors are logged by the caller."""
+        cfg = self._get_config_settings()
+        Lead = self.env["crm.lead"].sudo().with_context(active_test=False)
+        pending = Lead.search_count([
+            ("bayut_lead_id", "!=", False), ("bayut_lead_type", "=ilike", "whatsapp"),
+            ("bayut_delivery_status", "!=", "agent_contacted_lead"),
+            ("create_date", ">=", fields.Datetime.now() - timedelta(days=days)),
+        ])
+        if not cfg["api_key"] or not pending:
+            return {"updated": 0, "errors": []}
+        today = fields.Date.context_today(self)
+        updated, errors, page = 0, [], 1
+        while True:
+            query = {"channel": "whatsapp", "is_lead": 1, "created_from": (today - timedelta(days=days)).isoformat(),
+                     "created_to": today.isoformat(), "page": page, "per_page": PULL_PER_PAGE}
+            ok, status, body = self._bayut_request("GET", cfg["api_url"], cfg["api_key"], params=query)
+            if not ok:
+                errors.append(self._bayut_error_text(status, body))
+                break
+            rows = body.get("data") if isinstance(body, dict) else None
+            if not rows:
+                break
+            for row in rows:
+                notes = row.get("delivery_notifications") if isinstance(row, dict) else None
+                lid = self._normalize_lead_id(((row or {}).get("lead") or {}).get("id"))
+                if not notes or not lid:
+                    continue
+                lead = Lead.search([("bayut_lead_id", "=ilike", lid)], limit=1)
+                if lead and lead.bayut_delivery_status != "agent_contacted_lead":
+                    with self.env.cr.savepoint():
+                        if lead._bayut_apply_delivery(notes):
+                            updated += 1
+            meta = body.get("meta") or {}
+            if page * PULL_PER_PAGE >= int(meta.get("total") or 0) or len(rows) < PULL_PER_PAGE:
+                break
+            page += 1
+        if errors:
+            raise UserError(_("Bayut WhatsApp status sync failed: %s", " | ".join(errors)))
+        return {"updated": updated, "errors": errors}
+
+    @api.model
+    def _reconcile_period(self, date_from, date_to, bayut_ids):
+        """Text report: Bayut TruLeads of the period vs Bayut leads in Odoo (missing, extra, duplicates).
+        bayut_ids: {normalized lowercase lead id: channel} as returned by Bayut for the period."""
+        Lead = self.env["crm.lead"].sudo().with_context(active_test=False)
+        start = datetime.combine(date_from, datetime.min.time()) - BAYUT_LOCAL_UTC_OFFSET
+        end = datetime.combine(date_to + timedelta(days=1), datetime.min.time()) - BAYUT_LOCAL_UTC_OFFSET
+        all_bayut = Lead.search([("bayut_lead_id", "!=", False)])
+        own = {(l.bayut_lead_id or "").lower(): l for l in all_bayut}
+        merged = {}
+        for l in all_bayut.filtered("bayut_activity_ids"):
+            for extra_id in (l.bayut_activity_ids or "").strip("|").split("|"):
+                if extra_id:
+                    merged[extra_id.lower()] = l
+
+        by_channel = {}
+        for ch in bayut_ids.values():
+            by_channel[ch] = by_channel.get(ch, 0) + 1
+        as_own = [i for i in bayut_ids if i in own]
+        as_merged = [i for i in bayut_ids if i not in own and i in merged]
+        missing = [i for i in bayut_ids if i not in own and i not in merged]
+
+        in_period = all_bayut.filtered(
+            lambda l: (l.bayut_received_at and start <= l.bayut_received_at < end)
+            or (not l.bayut_received_at and l.create_date and start <= l.create_date < end)
+        )
+        extra = in_period.filtered(lambda l: (l.bayut_lead_id or "").lower() not in bayut_ids)
+
+        def key_phone(l):
+            digits = re.sub(r"\D", "", l.phone or "")
+            return digits[-9:] if len(digits) >= 9 else ""
+
+        groups = {}
+        for l in in_period:
+            for k in filter(None, (key_phone(l) and "tel:" + key_phone(l),
+                                   (l.email_from or "").strip().lower() and "mail:" + l.email_from.strip().lower())):
+                groups.setdefault(k, set()).add(l.id)
+        dup_sets = {frozenset(ids) for ids in groups.values() if len(ids) > 1}
+
+        def show(l):
+            when = l.bayut_received_at or l.create_date
+            return f"#{l.id} {l.name} ({l.bayut_lead_id}, {when and when.strftime('%Y-%m-%d')}" \
+                   f"{', archived' if not l.active else ''})"
+
+        lines = [
+            _("CHECK AGAINST BAYUT (%(frm)s to %(to)s)", frm=date_from, to=date_to),
+            _("Bayut TruLeads: %(n)d (%(detail)s)", n=len(bayut_ids),
+              detail=", ".join(f"{k} {v}" for k, v in sorted(by_channel.items())) or "-"),
+            _("Found in Odoo: %(n)d (%(own)d as their own lead, %(merged)d added to an existing lead of the same contact)",
+              n=len(as_own) + len(as_merged), own=len(as_own), merged=len(as_merged)),
+            _("Missing in Odoo: %(n)d %(ids)s", n=len(missing), ids=", ".join(missing[:10])),
+            _("Bayut leads in Odoo for this period: %(n)d", n=len(in_period)),
+            _("Of those, not a Bayut TruLead of this period: %(n)d", n=len(extra)),
+        ]
+        lines += [f"  - {show(l)}" for l in extra[:15]]
+        lines.append(_("Same phone or email on several leads: %d group(s)", len(dup_sets)))
+        for ids in list(dup_sets)[:10]:
+            lines.append("  - " + " | ".join(show(l) for l in Lead.browse(sorted(ids))))
+        return "\n".join(lines)
 
     # =========================================================================
     # CONNECTOR FORM BUTTON ACTIONS
@@ -1400,17 +1804,30 @@ class BayutConnector(models.Model):
 
     def action_sync_now(self):
         """Manual trigger from the connector form view to sync leads."""
-        res = self.cron_sync_leads()
-        notif_type = "success" if res.get("status") == "success" else "warning"
+        res = self.cron_sync_leads(trigger="manual")
+        return self._lead_pull_notification(res)
+
+    @api.model
+    def _lead_pull_notification(self, res):
+        ok = res.get("status") == "success"
         return {
             "type": "ir.actions.client",
             "tag": "display_notification",
             "params": {
                 "title": _("Bayut Lead Sync"),
                 "message": res.get("message", ""),
-                "type": notif_type,
-                "sticky": False,
+                "type": "success" if ok else "warning",
+                "sticky": not ok,
             },
+        }
+
+    def action_open_lead_pull_wizard(self):
+        return {
+            "name": _("Pull Bayut Leads for a Period"),
+            "type": "ir.actions.act_window",
+            "res_model": "bayut.lead.pull.wizard",
+            "view_mode": "form",
+            "target": "new",
         }
 
     def action_sync_listings_now(self):
@@ -1446,10 +1863,5 @@ class BayutConnector(models.Model):
         }
 
     def action_view_bayut_leads(self):
-        return {
-            "name": _("Bayut CRM Leads"),
-            "type": "ir.actions.act_window",
-            "res_model": "crm.lead",
-            "view_mode": "list,form",
-            "domain": [("bayut_lead_id", "!=", False)],
-        }
+        # The Bayut app's own lead views (usable without Sales access)
+        return self.env["ir.actions.act_window"]._for_xml_id("bayut_lead_integration.action_bayut_crm_leads")

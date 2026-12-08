@@ -1,13 +1,62 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
-    <!-- Access to the Bayut Integration app. Administrators get it automatically;
-         other users are added later from Settings > Users (group "Bayut Integration"). -->
-    <record id="group_bayut_user" model="res.groups">
+    <!-- Bayut access is independent from Sales/CRM: a user with only a Bayut group works
+         with Bayut leads through the Bayut Integration app and never sees the CRM app.
+         Agent < Manager < Administrator (each implies the previous one). Users who also
+         have Sales rights keep them; record rules of both add up. -->
+    <record id="module_category_bayut" model="ir.module.category">
         <field name="name">Bayut Integration</field>
-        <field name="comment">Access to the Bayut Integration app: listings, Bayut leads, connector and sync logs.</field>
+        <field name="sequence">60</field>
+    </record>
+
+    <record id="res_groups_privilege_bayut" model="res.groups.privilege">
+        <field name="name">Bayut Integration</field>
+        <field name="sequence">60</field>
+        <field name="category_id" ref="module_category_bayut"/>
+        <field name="placeholder">No access</field>
+    </record>
+
+    <record id="group_bayut_agent" model="res.groups">
+        <field name="name">Bayut Agent</field>
+        <field name="sequence">10</field>
+        <field name="privilege_id" ref="res_groups_privilege_bayut"/>
+        <field name="implied_ids" eval="[(4, ref('base.group_user'))]"/>
+        <field name="comment">Works on the Bayut / dubizzle leads assigned to them, in the Bayut Integration app only.</field>
+    </record>
+
+    <record id="group_bayut_manager" model="res.groups">
+        <field name="name">Bayut Manager</field>
+        <field name="sequence">20</field>
+        <field name="privilege_id" ref="res_groups_privilege_bayut"/>
+        <field name="implied_ids" eval="[(4, ref('group_bayut_agent'))]"/>
+        <field name="comment">All Bayut / dubizzle leads, can reassign them, receives escalations. Read-only Connector Hub, Listings and Sync Logs.</field>
+    </record>
+
+    <!-- Kept its original xml id so existing members (and Odoo administrators) keep full access -->
+    <record id="group_bayut_user" model="res.groups">
+        <field name="name">Bayut Administrator</field>
+        <field name="sequence">30</field>
+        <field name="privilege_id" ref="res_groups_privilege_bayut"/>
+        <field name="implied_ids" eval="[(4, ref('group_bayut_manager'))]"/>
+        <field name="comment">Full access to the Bayut Integration app: settings, API keys, sync buttons, listings and all Bayut leads.</field>
     </record>
 
     <record id="base.group_system" model="res.groups">
         <field name="implied_ids" eval="[(4, ref('bayut_lead_integration.group_bayut_user'))]"/>
+    </record>
+
+    <!-- Bayut leads = leads created by this module (they carry a Bayut lead id) -->
+    <record id="rule_crm_lead_bayut_agent" model="ir.rule">
+        <field name="name">Bayut Agent: own Bayut leads</field>
+        <field name="model_id" ref="crm.model_crm_lead"/>
+        <field name="domain_force">[('bayut_lead_id', '!=', False), ('user_id', '=', user.id)]</field>
+        <field name="groups" eval="[(4, ref('group_bayut_agent'))]"/>
+    </record>
+
+    <record id="rule_crm_lead_bayut_manager" model="ir.rule">
+        <field name="name">Bayut Manager: all Bayut leads</field>
+        <field name="model_id" ref="crm.model_crm_lead"/>
+        <field name="domain_force">[('bayut_lead_id', '!=', False)]</field>
+        <field name="groups" eval="[(4, ref('group_bayut_manager'))]"/>
     </record>
 </odoo>

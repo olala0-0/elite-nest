@@ -15,9 +15,9 @@
                                 <label for="bayut_listing_api_url" class="col-lg-3 o_light_label"/>
                                 <field name="bayut_listing_api_url" placeholder="https://api.bayut.com/v1/listings"/>
                             </div>
-                            <div class="row mt8">
+                            <div class="row mt8" groups="bayut_lead_integration.group_bayut_user">
                                 <label for="bayut_listing_api_key" class="col-lg-3 o_light_label"/>
-                                <field name="bayut_listing_api_key" password="True" placeholder="Enter Bayut Listing API Token"/>
+                                <field name="bayut_listing_api_key" groups="bayut_lead_integration.group_bayut_user" password="True" placeholder="Enter Bayut Listing API Token"/>
                             </div>
                             <div class="row mt8">
                                 <label for="bayut_xml_feed_url" class="col-lg-3 o_light_label"/>
@@ -45,9 +45,9 @@
                                 <label for="bayut_api_url" class="col-lg-3 o_light_label"/>
                                 <field name="bayut_api_url" placeholder="https://api.bayut.com/v1/leads"/>
                             </div>
-                            <div class="row mt8">
+                            <div class="row mt8" groups="bayut_lead_integration.group_bayut_user">
                                 <label for="bayut_api_key" class="col-lg-3 o_light_label"/>
-                                <field name="bayut_api_key" password="True" placeholder="Enter Bayut Bearer API Key"/>
+                                <field name="bayut_api_key" groups="bayut_lead_integration.group_bayut_user" password="True" placeholder="Enter Bayut Bearer API Key"/>
                             </div>
                             <div class="row mt8">
                                 <label for="bayut_default_bayut_user_id" class="col-lg-3 o_light_label"/>
@@ -60,17 +60,17 @@
                                 <label for="bayut_webhook_url" class="col-lg-3 o_light_label"/>
                                 <field name="bayut_webhook_url" widget="CopyClipboardChar" readonly="1"/>
                             </div>
-                            <div class="row mt8">
+                            <div class="row mt8" groups="bayut_lead_integration.group_bayut_user">
                                 <label for="bayut_push_secret" class="col-lg-3 o_light_label"/>
-                                <field name="bayut_push_secret" password="True" placeholder="Issued by support@bayut.com"/>
+                                <field name="bayut_push_secret" groups="bayut_lead_integration.group_bayut_user" password="True" placeholder="Issued by support@bayut.com"/>
                             </div>
                             <div class="row mt8">
                                 <label for="bayut_dubizzle_webhook_url" class="col-lg-3 o_light_label"/>
                                 <field name="bayut_dubizzle_webhook_url" widget="CopyClipboardChar" readonly="1"/>
                             </div>
-                            <div class="row mt8">
+                            <div class="row mt8" groups="bayut_lead_integration.group_bayut_user">
                                 <label for="dubizzle_push_secret" class="col-lg-3 o_light_label"/>
-                                <field name="dubizzle_push_secret" password="True" placeholder="Issued by ps-reply@dubizzle.com"/>
+                                <field name="dubizzle_push_secret" groups="bayut_lead_integration.group_bayut_user" password="True" placeholder="Issued by ps-reply@dubizzle.com"/>
                             </div>
                             <div class="mt16 d-flex gap-2">
                                 <button name="action_bayut_test_connection"
@@ -119,7 +119,7 @@
 
                     <setting id="bayut_lead_response_setting"
                              string="Lead Routing &amp; Response Time"
-                             help="New leads go to the listing's agent, otherwise members of the Default Sales Team take turns. Each lead gets a first-contact call activity; the agent is reminded and then the manager alerted (Odoo notification + email) if nobody marks first contact.">
+                             help="New leads go to the listing's agent, then the Odoo user matching Bayut's agent email, then Bayut Agents of the Bayut Team take turns. Each lead gets a first-contact call activity; the agent is reminded and then the manager alerted (Odoo notification + email) if nobody marks first contact.">
                         <div class="content-group">
                             <div class="row mt16">
                                 <label for="bayut_response_reminder_minutes" class="col-lg-4 o_light_label"/>
@@ -132,6 +132,14 @@
                             <div class="row mt8">
                                 <label for="bayut_response_manager_id" class="col-lg-4 o_light_label"/>
                                 <field name="bayut_response_manager_id" options="{'no_create': True}"/>
+                            </div>
+                            <div class="row mt8">
+                                <label for="bayut_escalation_hour_start" class="col-lg-4 o_light_label"/>
+                                <field name="bayut_escalation_hour_start" widget="float_time" class="oe_inline"/>
+                            </div>
+                            <div class="row mt8">
+                                <label for="bayut_escalation_hour_end" class="col-lg-4 o_light_label"/>
+                                <field name="bayut_escalation_hour_end" widget="float_time" class="oe_inline"/>
                             </div>
                         </div>
                     </setting>
@@ -177,10 +185,11 @@
     <menuitem id="menu_bayut_root"
               name="Bayut Integration"
               web_icon="bayut_lead_integration,static/description/icon.svg"
-              groups="bayut_lead_integration.group_bayut_user"
+              groups="bayut_lead_integration.group_bayut_agent"
               sequence="45"/>
 
     <menuitem id="menu_bayut_listings_main"
+              groups="bayut_lead_integration.group_bayut_manager"
               name="Listings"
               parent="menu_bayut_root"
               action="action_bayut_listings"
@@ -193,12 +202,14 @@
               sequence="20"/>
 
     <menuitem id="menu_bayut_connector_main"
+              groups="bayut_lead_integration.group_bayut_manager"
               name="Connector Hub"
               parent="menu_bayut_root"
               action="action_bayut_connector"
               sequence="30"/>
 
     <menuitem id="menu_bayut_logs_main"
+              groups="bayut_lead_integration.group_bayut_manager"
               name="Sync Logs"
               parent="menu_bayut_root"
               action="action_bayut_sync_log"

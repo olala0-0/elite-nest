@@ -1,19 +1,22 @@
 # -*- coding: utf-8 -*-
 {
     "name": "Bayut Lead & Listing Integration",
-    "version": "1.0.9",
+    "version": "1.1.0",
     "category": "Sales/CRM",
     "summary": "Bayut / dubizzle Profolio: real-time leads into Odoo CRM and live listing status from Bayut",
     "description": """
 Bayut Lead & Listing Integration
 ================================
-* **Leads**: real-time Push API webhooks (Bayut + dubizzle, calls + WhatsApp, signed with
-  X-Bayut-Signature / X-dubizzle-Signature) and a backup pull from ``GET /v1/leads``.
-  Leads are de-duplicated and routed: listing agent first, otherwise round-robin over the
-  Bayut sales team.
-* **Response tracking**: every new lead gets a first-contact call activity; the agent is
-  reminded after 15 min and the escalation manager alerted after 30 min (Odoo notification +
-  email). Response time is measured per lead.
+* **Leads**: real-time Push API webhooks (Bayut + dubizzle, signed with X-Bayut-Signature /
+  X-dubizzle-Signature) and a backup pull from ``GET /v1/leads`` (phone, WhatsApp, email TruLeads).
+  Routing: listing agent, then the Odoo user matching Bayut's agent email, then Bayut Agents of
+  the Bayut Team in turn, then the Default Salesperson.
+* **Response tracking**: WhatsApp leads count as contacted when Bayut reports
+  ``agent_contacted_lead`` (synced every 5 minutes); phone / email leads with "First Contact Made".
+  Agent reminder (24/7) and manager escalation (configurable hours, Dubai time) by Odoo
+  notification + email. Never-contacted leads can only be archived as lost with a reason.
+* **Access**: own "Bayut Integration" groups (Agent / Manager / Administrator), independent from
+  Sales: Bayut-only users work in the Bayut app and never see the CRM app or other leads.
 * **Listings**: publish, update and unpublish on Bayut from Odoo (``/v1/properties`` +
   ``/products/attach``, Bayut portal only), with validation before sending, public photo links
   and live location search. Odoo mirrors the real status of every Profolio listing.

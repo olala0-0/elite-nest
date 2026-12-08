@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from odoo import fields, models, _
+from odoo.exceptions import UserError
 from .bayut_connector import DEFAULT_LEADS_API_URL, DEFAULT_LISTING_API_URL
 
 
@@ -13,6 +14,7 @@ class ResConfigSettings(models.TransientModel):
         help="Endpoint URL for the Bayut Leads API.",
     )
     bayut_api_key = fields.Char(
+        groups="bayut_lead_integration.group_bayut_user",
         string="Bayut Leads API Key",
         config_parameter="bayut_lead_integration.bayut_api_key",
         help="Bearer API token provided by Bayut Support.",
@@ -24,17 +26,20 @@ class ResConfigSettings(models.TransientModel):
         help="Endpoint URL for pushing/updating property listings on Bayut Profolio.",
     )
     bayut_listing_api_key = fields.Char(
+        groups="bayut_lead_integration.group_bayut_user",
         string="Bayut Listing API Key",
         config_parameter="bayut_lead_integration.bayut_listing_api_key",
         help="Listing API Bearer token provided by the Bayut team.",
     )
     bayut_push_secret = fields.Char(
+        groups="bayut_lead_integration.group_bayut_user",
         string="Bayut Push Secret Key",
         config_parameter="bayut_lead_integration.bayut_push_secret",
         help="Secret key issued by Bayut after registering your Push API URL. "
              "Used to verify the X-Bayut-Signature header (md5(secret + body)).",
     )
     dubizzle_push_secret = fields.Char(
+        groups="bayut_lead_integration.group_bayut_user",
         string="dubizzle Push Secret Key",
         config_parameter="bayut_lead_integration.dubizzle_push_secret",
         help="Secret key issued by dubizzle after registering your Push API URL. "
@@ -47,9 +52,10 @@ class ResConfigSettings(models.TransientModel):
     )
     bayut_default_team_id = fields.Many2one(
         comodel_name="crm.team",
-        string="Default Sales Team",
+        string="Bayut Team",
         config_parameter="bayut_lead_integration.bayut_default_team_id",
-        help="Sales team automatically assigned to newly imported Bayut leads.",
+        help="Bayut leads get this sales team. Its members who are Bayut Agents take turns receiving "
+             "leads that have no listing agent and no matching Bayut agent email.",
     )
     bayut_default_user_id = fields.Many2one(
         comodel_name="res.users",
@@ -81,8 +87,21 @@ class ResConfigSettings(models.TransientModel):
         comodel_name="res.users",
         string="Escalation Manager",
         config_parameter="bayut_lead_integration.response_manager_id",
-        domain=[("share", "=", False)],
-        help="Alerted when a Bayut lead is not contacted in time. Empty: the sales team leader.",
+        domain=lambda self: self.env["bayut.connector"]._bayut_manager_domain(),
+        help="Must be a Bayut Manager. Alerted when a Bayut lead is not contacted in time. "
+             "Empty: the Bayut Team leader, if a Bayut Manager.",
+    )
+    bayut_escalation_hour_start = fields.Float(
+        string="Escalate From (Dubai)",
+        default=9.0,
+        config_parameter="bayut_lead_integration.escalation_hour_start",
+        help="Manager escalations are sent only between these hours, Asia/Dubai time. "
+             "Agent reminders run 24/7.",
+    )
+    bayut_escalation_hour_end = fields.Float(
+        string="Escalate Until (Dubai)",
+        default=21.0,
+        config_parameter="bayut_lead_integration.escalation_hour_end",
     )
     bayut_sync_interval = fields.Integer(
         string="Sync Interval (Minutes)",
@@ -136,6 +155,9 @@ class ResConfigSettings(models.TransientModel):
             record.bayut_recent_log_ids = recent_logs
 
     def set_values(self):
+        manager = self.bayut_response_manager_id
+        if manager and not manager.has_group("bayut_lead_integration.group_bayut_manager"):
+            raise UserError(_("The Escalation Manager must be a Bayut Manager."))
         super().set_values()
         interval = max(int(self.bayut_sync_interval or 10), 1)
         cron = self.env.ref(

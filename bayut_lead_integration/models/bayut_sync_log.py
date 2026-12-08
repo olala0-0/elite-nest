@@ -33,6 +33,7 @@ class BayutSyncLog(models.Model):
             ("leads", "Leads Sync"),
             ("listings", "Listings Sync"),
             ("test", "Connection Test"),
+            ("archive", "Lead Archived"),
         ],
         string="Operation",
         default="leads",

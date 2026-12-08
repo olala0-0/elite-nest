@@ -190,20 +190,33 @@ class BayutConnector(models.Model):
                     rec[fname] = default
 
     def _inverse_cfg(self):
-        if not self.env.user.has_group("bayut_lead_integration.group_bayut_user") and not self.env.su:
+        """Nothing to do: write() saves the cfg_ fields to their parameters (only the ones sent),
+        before the ORM would get here. Kept so the fields stay editable in the form."""
+
+    def _bayut_write_cfg(self, cfg_vals):
+        """Save ONLY the given cfg_ fields (raw write values) to ir.config_parameter.
+        Fields not in `cfg_vals` are never touched, so saving one setting cannot reset another."""
+        if not cfg_vals:
+            return
+        if not self.env.su and not self.env.user.has_group("bayut_lead_integration.group_bayut_user"):
             raise UserError(_("Only a Bayut Administrator can change Bayut settings."))
-        params = self.env["ir.config_parameter"].sudo()
-        for rec in self[:1]:
-            if rec.cfg_manager_id and not rec.cfg_manager_id.has_group("bayut_lead_integration.group_bayut_manager"):
+        manager_id = cfg_vals.get("cfg_manager_id")
+        if manager_id:
+            manager = self.env["res.users"].sudo().browse(manager_id)
+            if not manager.has_group("bayut_lead_integration.group_bayut_manager"):
                 raise UserError(_("The Escalation Manager must be a Bayut Manager."))
-            for fname, (key, kind, _default) in self._CFG_PARAMS.items():
-                value = rec[fname]
-                if kind == "m2o":
-                    params.set_param(key, str(value.id) if value else "")
-                elif kind in ("int", "float"):
-                    params.set_param(key, str(value))
-                else:
-                    params.set_param(key, (value or "").strip())
+        params = self.env["ir.config_parameter"].sudo()
+        for fname, value in cfg_vals.items():
+            key, kind, default = self._CFG_PARAMS[fname]
+            if kind == "m2o":
+                params.set_param(key, str(int(value)) if value else "")
+            elif kind == "int":
+                params.set_param(key, str(int(value or 0)))
+            elif kind == "float":
+                params.set_param(key, str(float(value or 0.0)))
+            else:
+                params.set_param(key, (value or "").strip())
+        self.invalidate_recordset(list(cfg_vals))
 
     # Read-Only Status & Feed Endpoints
     last_sync = fields.Datetime(
@@ -293,6 +306,14 @@ class BayutConnector(models.Model):
         return connector
 
     def write(self, vals):
+        # Settings-tab fields live in ir.config_parameter: save exactly the ones sent, then
+        # keep them out of the ORM write (their compute/inverse must not rewrite the others).
+        cfg_vals = {k: vals[k] for k in vals if k in self._CFG_PARAMS}
+        if cfg_vals:
+            vals = {k: v for k, v in vals.items() if k not in cfg_vals}
+            self._bayut_write_cfg(cfg_vals)
+            if not vals:
+                return True
         res = super().write(vals)
         if not self.env.context.get("skip_param_sync"):
             params = self.env["ir.config_parameter"].sudo()

@@ -30,6 +30,7 @@
                                    decoration-success="bayut_response_state == 'done'"
                                    decoration-warning="bayut_response_state in ('waiting', 'reminded')"
                                    decoration-danger="bayut_response_state == 'escalated'"/>
+                            <field name="bayut_late_import" invisible="not bayut_late_import"/>
                             <field name="bayut_assigned_at"/>
                             <field name="bayut_first_contact_at"/>
                             <field name="bayut_contacted_source" invisible="not bayut_first_contact_at"/>
@@ -97,6 +98,7 @@
                 <filter string="Waiting for First Contact" name="bayut_waiting"
                         domain="[('bayut_response_state', 'in', ('waiting', 'reminded', 'escalated'))]"/>
                 <filter string="Escalated" name="bayut_escalated" domain="[('bayut_response_state', '=', 'escalated')]"/>
+                <filter string="Late imports" name="bayut_late" domain="[('bayut_late_import', '=', True)]"/>
                 <filter string="Contacted" name="bayut_contacted" domain="[('bayut_first_contact_at', '!=', False)]"/>
                 <filter string="Contacted via Bayut" name="bayut_contacted_bayut" domain="[('bayut_contacted_source', '=', 'bayut')]"/>
                 <filter string="Contacted manually" name="bayut_contacted_manual" domain="[('bayut_contacted_source', '=', 'manual')]"/>
@@ -226,6 +228,7 @@
                                    decoration-success="bayut_response_state == 'done'"
                                    decoration-warning="bayut_response_state in ('waiting', 'reminded')"
                                    decoration-danger="bayut_response_state == 'escalated'"/>
+                            <field name="bayut_late_import" invisible="not bayut_late_import"/>
                             <field name="bayut_assigned_at"/>
                             <field name="bayut_first_contact_at"/>
                             <field name="bayut_contacted_source" invisible="not bayut_first_contact_at"/>

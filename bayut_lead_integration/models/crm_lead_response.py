@@ -78,6 +78,11 @@ class CrmLead(models.Model):
         string="Response Status", copy=False, readonly=True, index=True, tracking=True,
     )
     bayut_routing_note = fields.Char(string="Routed By", copy=False, readonly=True)
+    bayut_late_import = fields.Boolean(
+        string="Late Import", copy=False, readonly=True, index=True,
+        help="The enquiry reached Bayut more than 24 hours before Odoo imported it (catch-up pull). "
+             "It waits for first contact like any lead, but sends no reminders or escalations.",
+    )
 
     bayut_contact_link = fields.Char(
         string="Bayut Contact Link", copy=False, readonly=True,
@@ -182,8 +187,11 @@ class CrmLead(models.Model):
                         summary=activity_summary, note=activity_note or body_text,
                         date_deadline=fields.Date.context_today(self),
                     )
+            # Exactly ONE email per person: the chatter notification above already emails users
+            # whose preference is "Handle by Emails"; only "Handle in Odoo" users (inbox
+            # notification, no email) get the direct email below.
             company = self.company_id or self.env.company
-            for user in users.filtered("email"):
+            for user in users.filtered(lambda u: u.email and u.notification_type != "email"):
                 self.env["mail.mail"].sudo().create({
                     "subject": subject,
                     "email_from": company.email_formatted or self.env.user.email_formatted,
@@ -204,9 +212,12 @@ class CrmLead(models.Model):
         for lead in self.sudo().filtered(lambda l: l.bayut_lead_id and not l.bayut_first_contact_at):
             # Catch-up imports (enquiry older than LATE_IMPORT_HOURS): activity only, no alerts/escalation
             late = bool(lead.bayut_received_at and now - lead.bayut_received_at > timedelta(hours=LATE_IMPORT_HOURS))
+            # Late imports are Waiting too (they show in the Waiting filter) but are flagged so the
+            # cron never reminds or escalates them.
             lead.with_context(bayut_skip_reassign=True).write({
                 "bayut_assigned_at": now,
-                "bayut_response_state": False if late else "waiting",
+                "bayut_response_state": "waiting",
+                "bayut_late_import": late,
             })
             lead.activity_ids.filtered(lambda a: a.summary == FIRST_CONTACT_SUMMARY).unlink()
             if not lead.user_id:
@@ -409,6 +420,7 @@ class CrmLead(models.Model):
             ("bayut_response_state", "in", ("waiting", "reminded")),
             ("bayut_first_contact_at", "=", False),
             ("bayut_assigned_at", "!=", False),
+            ("bayut_late_import", "=", False),
             ("active", "=", True),
         ])
         for lead in pending:

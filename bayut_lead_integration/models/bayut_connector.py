@@ -49,7 +49,8 @@ PUSH_PORTALS = {
 }
 
 INTENT_SIGNAL_TYPES = {"phone_view", "sms_click"}
-INTENT_SIGNAL_NOTE = _(
+# Plain text: a module-level _() runs at import time, with no language, and logs a warning.
+INTENT_SIGNAL_NOTE = (
     "Note: This is an intent signal (user viewed phone number or clicked SMS on Bayut), not a full lead."
 )
 

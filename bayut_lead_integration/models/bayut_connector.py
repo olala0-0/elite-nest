@@ -25,7 +25,11 @@ OLD_LISTING_API_URLS = ("https://api.bayut.com/v1/listings",)
 PLACEHOLDER_LEADS_HOSTS = ("leads-api.bayut.com",)
 
 # Lead pull (backup to the push webhook)
-PULL_CHANNELS = ("phone", "whatsapp")
+# TruLeads (is_lead=1) of every channel. No "target" filter: target=listing hides WhatsApp
+# enquiries sent from the agent's profile page. is_lead=0 rows are anonymous click events
+# (no name, phone or email) and are never imported.
+PULL_CHANNELS = ("phone", "whatsapp", "email")
+BAYUT_LOCAL_UTC_OFFSET = timedelta(hours=4)   # Bayut date_time values are Dubai time (no DST)
 PULL_PER_PAGE = 100
 PULL_LOOKBACK_DAYS = 3        # re-pull recent days: Bayut backfills enriched data after creation
 PULL_INITIAL_DAYS = 60        # first run: recover leads received before the webhook was registered
@@ -358,6 +362,23 @@ class BayutConnector(models.Model):
             except (ValueError, OverflowError, OSError):
                 return str(value)
         return str(value)
+
+    @staticmethod
+    def _bayut_received_utc(value):
+        """Bayut timestamp -> naive UTC datetime for Odoo, or False.
+        '... UTC' (push call epoch), ISO with offset/Z (push WhatsApp), or naive Dubai time (pull)."""
+        text = str(value or "").strip()
+        if not text:
+            return False
+        try:
+            if text.endswith(" UTC"):
+                return datetime.strptime(text[:-4], "%Y-%m-%d %H:%M:%S")
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if parsed.tzinfo:
+            return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed - BAYUT_LOCAL_UTC_OFFSET
 
     @api.model
     def _parse_lead(self, raw_lead, portal=None):
@@ -1156,6 +1177,7 @@ class BayutConnector(models.Model):
         leads_skipped = 0
         leads_attached = 0
         leads_failed = 0
+        leads_ignored = 0
         lead_errors = []
         LeadModel = self.env["crm.lead"].sudo()
 
@@ -1178,12 +1200,21 @@ class BayutConnector(models.Model):
                 #    or was already attached to one as extra activity (push + pull overlap)
                 if bayut_lead_id:
                     existing_by_id = LeadModel.with_context(active_test=False).search(
-                        ["|", ("bayut_lead_id", "=", bayut_lead_id),
+                        ["|", ("bayut_lead_id", "=ilike", bayut_lead_id),
                          ("bayut_activity_ids", "ilike", f"|{bayut_lead_id}|")], limit=1
                     )
                     if existing_by_id:
                         leads_skipped += 1
+                        received = self._bayut_received_utc(created_at)
+                        if received and not existing_by_id.bayut_received_at \
+                                and (existing_by_id.bayut_lead_id or "").lower() == bayut_lead_id.lower():
+                            existing_by_id.write({"bayut_received_at": received})
                         continue
+
+                # Anonymous click events (no name, phone or email) cannot be followed up
+                if not (phone or email or client_name):
+                    leads_ignored += 1
+                    continue
 
                 # 2. Partner & Existing Lead Matching by email or phone
                 partner = self._find_matching_partner(email, phone, client_name=client_name)
@@ -1236,6 +1267,7 @@ class BayutConnector(models.Model):
                     "bayut_lead_type": lead_type,
                     "bayut_property_ref": property_ref,
                     "bayut_listing_id": matched_listing.id if matched_listing else False,
+                    "bayut_received_at": self._bayut_received_utc(created_at),
                 }
 
                 if partner:
@@ -1266,7 +1298,7 @@ class BayutConnector(models.Model):
                 lead_errors.append(f"{ref or '?'}: {type(item_exc).__name__}: {str(item_exc)[:300]}")
 
         counts = {"created": leads_created, "attached": leads_attached,
-                  "skipped": leads_skipped, "failed": leads_failed}
+                  "skipped": leads_skipped, "failed": leads_failed, "ignored": leads_ignored}
         if not write_log:
             return {"status": "error" if leads_failed else "success", "leads_created": leads_created,
                     "counts": counts, "errors": lead_errors, "message": ""}
@@ -1284,6 +1316,8 @@ class BayutConnector(models.Model):
         )
         if note:
             summary_msg = f"{summary_msg} {note}"
+        if leads_ignored:
+            summary_msg = f"{summary_msg} " + _("%d ignored: no name, phone or email.", leads_ignored)
         if not raw_leads:
             summary_msg = f"{summary_msg}\n" + _("No lead found in the request body: %s",
                                                   json.dumps(payload, default=str)[:500])
@@ -1358,10 +1392,11 @@ class BayutConnector(models.Model):
             date_to = today
             date_from = today - timedelta(days=PULL_INITIAL_DAYS if first_run else PULL_LOOKBACK_DAYS)
 
-        totals = {"created": 0, "attached": 0, "skipped": 0, "failed": 0}
+        totals = {"created": 0, "attached": 0, "skipped": 0, "failed": 0, "ignored": 0}
         fetched = 0
         errors = []
         lead_errors = []
+        bayut_ids = {}   # normalized lead id -> channel, for the reconciliation report
 
         # Long periods are asked in windows of PULL_INITIAL_DAYS days
         windows = []
@@ -1383,8 +1418,6 @@ class BayutConnector(models.Model):
                         "page": page,
                         "per_page": PULL_PER_PAGE,
                     }
-                    if channel == "whatsapp":
-                        query["target"] = "listing"
                     ok, status, body = self._bayut_request("GET", cfg["api_url"], cfg["api_key"], params=query)
                     if not ok:
                         errors.append(f"{channel} {win_from}..{win_to} page {page}: "
@@ -1394,6 +1427,10 @@ class BayutConnector(models.Model):
                     if not items:
                         break
                     fetched += len(items)
+                    for it in items:
+                        lid = self._normalize_lead_id(((it or {}).get("lead") or {}).get("id"))
+                        if lid:
+                            bayut_ids[lid.lower()] = channel
                     res = self._process_incoming_leads_payload(items, source="pull", write_log=False)
                     for k, v in res.get("counts", {}).items():
                         totals[k] += v
@@ -1414,10 +1451,14 @@ class BayutConnector(models.Model):
             "%(attached)d added to existing leads, %(skipped)d already in Odoo, %(failed)d failed.",
             frm=date_from.isoformat(), to=date_to.isoformat(), fetched=fetched, **totals,
         )
+        if totals["ignored"]:
+            msg = f"{msg} " + _("%d ignored: no name, phone or email.", totals["ignored"])
         if errors:
             msg = f"{msg}\n" + _("Bayut API errors: %s", " | ".join(errors))
         if lead_errors:
             msg = f"{msg}\n" + _("Failed leads: %s", " | ".join(lead_errors[:10]))
+        if trigger == "range" and ok_run:
+            msg = f"{msg}\n\n" + self._reconcile_period(date_from, date_to, bayut_ids)
         status = "success" if ok_run and not totals["failed"] else "error"
         return {
             "status": "success" if ok_run else "error",
@@ -1430,6 +1471,66 @@ class BayutConnector(models.Model):
                 "no_change": status == "success" and not (totals["created"] or totals["attached"]),
             },
         }
+
+    @api.model
+    def _reconcile_period(self, date_from, date_to, bayut_ids):
+        """Text report: Bayut TruLeads of the period vs Bayut leads in Odoo (missing, extra, duplicates).
+        bayut_ids: {normalized lowercase lead id: channel} as returned by Bayut for the period."""
+        Lead = self.env["crm.lead"].sudo().with_context(active_test=False)
+        start = datetime.combine(date_from, datetime.min.time()) - BAYUT_LOCAL_UTC_OFFSET
+        end = datetime.combine(date_to + timedelta(days=1), datetime.min.time()) - BAYUT_LOCAL_UTC_OFFSET
+        all_bayut = Lead.search([("bayut_lead_id", "!=", False)])
+        own = {(l.bayut_lead_id or "").lower(): l for l in all_bayut}
+        merged = {}
+        for l in all_bayut.filtered("bayut_activity_ids"):
+            for extra_id in (l.bayut_activity_ids or "").strip("|").split("|"):
+                if extra_id:
+                    merged[extra_id.lower()] = l
+
+        by_channel = {}
+        for ch in bayut_ids.values():
+            by_channel[ch] = by_channel.get(ch, 0) + 1
+        as_own = [i for i in bayut_ids if i in own]
+        as_merged = [i for i in bayut_ids if i not in own and i in merged]
+        missing = [i for i in bayut_ids if i not in own and i not in merged]
+
+        in_period = all_bayut.filtered(
+            lambda l: (l.bayut_received_at and start <= l.bayut_received_at < end)
+            or (not l.bayut_received_at and l.create_date and start <= l.create_date < end)
+        )
+        extra = in_period.filtered(lambda l: (l.bayut_lead_id or "").lower() not in bayut_ids)
+
+        def key_phone(l):
+            digits = re.sub(r"\D", "", l.phone or "")
+            return digits[-9:] if len(digits) >= 9 else ""
+
+        groups = {}
+        for l in in_period:
+            for k in filter(None, (key_phone(l) and "tel:" + key_phone(l),
+                                   (l.email_from or "").strip().lower() and "mail:" + l.email_from.strip().lower())):
+                groups.setdefault(k, set()).add(l.id)
+        dup_sets = {frozenset(ids) for ids in groups.values() if len(ids) > 1}
+
+        def show(l):
+            when = l.bayut_received_at or l.create_date
+            return f"#{l.id} {l.name} ({l.bayut_lead_id}, {when and when.strftime('%Y-%m-%d')}" \
+                   f"{', archived' if not l.active else ''})"
+
+        lines = [
+            _("CHECK AGAINST BAYUT (%(frm)s to %(to)s)", frm=date_from, to=date_to),
+            _("Bayut TruLeads: %(n)d (%(detail)s)", n=len(bayut_ids),
+              detail=", ".join(f"{k} {v}" for k, v in sorted(by_channel.items())) or "-"),
+            _("Found in Odoo: %(n)d (%(own)d as their own lead, %(merged)d added to an existing lead of the same contact)",
+              n=len(as_own) + len(as_merged), own=len(as_own), merged=len(as_merged)),
+            _("Missing in Odoo: %(n)d %(ids)s", n=len(missing), ids=", ".join(missing[:10])),
+            _("Bayut leads in Odoo for this period: %(n)d", n=len(in_period)),
+            _("Of those, not a Bayut TruLead of this period: %(n)d", n=len(extra)),
+        ]
+        lines += [f"  - {show(l)}" for l in extra[:15]]
+        lines.append(_("Same phone or email on several leads: %d group(s)", len(dup_sets)))
+        for ids in list(dup_sets)[:10]:
+            lines.append("  - " + " | ".join(show(l) for l in Lead.browse(sorted(ids))))
+        return "\n".join(lines)
 
     # =========================================================================
     # CONNECTOR FORM BUTTON ACTIONS

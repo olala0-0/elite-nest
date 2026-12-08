@@ -13,8 +13,10 @@
                         <group string="Bayut Lead Metadata">
                             <field name="bayut_lead_id"/>
                             <field name="bayut_lead_type"/>
+                            <field name="bayut_received_at"/>
                             <field name="bayut_property_ref"/>
                             <field name="bayut_listing_id"/>
+                            <field name="bayut_activity_ids" invisible="not bayut_activity_ids"/>
                         </group>
                     </group>
                 </page>
@@ -36,6 +38,7 @@
             <xpath expr="//search" position="inside">
                 <separator/>
                 <filter string="Bayut Leads" name="bayut_leads" domain="[('bayut_lead_id', '!=', False)]"/>
+                <filter string="Received on Bayut" name="bayut_received_at" date="bayut_received_at"/>
             </xpath>
         </field>
     </record>

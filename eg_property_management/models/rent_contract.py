@@ -1,9 +1,18 @@
+import logging
 import math
 from datetime import date, timedelta
 from dateutil.relativedelta import relativedelta
+from markupsafe import Markup
 from odoo import api, fields, models
 from odoo.exceptions import UserError, ValidationError
 from odoo.tools import float_round
+
+_logger = logging.getLogger(__name__)
+
+# Tenant email templates. The records were created by hand in the UI; the
+# 1.4.2 migration links them to these XML ids (noupdate, content untouched).
+TENANT_TEMPLATE_RENT_REMINDER = 'eg_property_management.mail_template_tenant_rent_reminder'
+TENANT_TEMPLATE_RENEWAL_NOTICE = 'eg_property_management.mail_template_tenant_renewal_notice'
 
 # account.move.payment_state values, spelled out for the printed statement -
 # the raw selection values ("in_payment", "not_paid") aren't fit to show a
@@ -256,6 +265,12 @@ class RentContract(models.Model):
             'target': 'current',
         }
     expiry_notified_90_days = fields.Boolean(string="Expiry 90-Days Notified", default=False, copy=False)
+    renewal_notice_sent = fields.Boolean(
+        string="Renewal Notice Sent", default=False, copy=False,
+        help="Set when the Lease Renewal Notice cron has emailed the tenant, so the "
+             "notice goes out only once per contract period. Cleared when the end date changes; "
+             "a renewal creates a new contract, which starts unflagged.",
+    )
 
     def _check_company(self, fnames=None):
         if fnames is None:
@@ -327,9 +342,16 @@ class RentContract(models.Model):
         return records
 
     def write(self, vals):
+        end_date_changed = self.browse()
         if 'end_date' in vals:
             vals['expiry_notified_90_days'] = False
+            if 'renewal_notice_sent' not in vals:
+                new_end = fields.Date.to_date(vals['end_date'])
+                end_date_changed = self.filtered(lambda r: r.end_date != new_end)
         res = super(RentContract, self).write(vals)
+        if end_date_changed:
+            # New contract period (extension): the tenant gets a fresh renewal notice.
+            super(RentContract, end_date_changed).write({'renewal_notice_sent': False})
         if 'state' in vals or 'property_id' in vals:
             self._sync_property_occupancy_state()
         self._notify_property_dashboard()
@@ -1063,13 +1085,17 @@ class RentContract(models.Model):
         if not partners:
             return
 
-        # 1. Post notification in contract chatter
+        # 1. Post notification in contract chatter. notify_skip_followers: only
+        # the staff partners named here are notified - never the document's
+        # followers, which could include a tenant (external partner) who would
+        # otherwise get this internal text by email.
         msg = self.message_post(
             body=f"<b>{title}</b><br/>{message}",
             subject=title,
             partner_ids=partners.ids,
             message_type='notification',
             subtype_xmlid='mail.mt_comment',
+            notify_skip_followers=True,
         )
         # Force notification delivery to inbox (Discuss inbox) instead of email
         if msg and msg.notification_ids:
@@ -1141,6 +1167,107 @@ class RentContract(models.Model):
                         )
                     except Exception:
                         pass
+
+    # ------------------------------------------------------------------
+    # Tenant emails sent from editable mail templates
+    # ------------------------------------------------------------------
+
+    def _log_tenant_email_warning(self, text):
+        """Warning in the server log and as a chatter log entry on the contract.
+        _message_log notifies nobody (no follower, no tenant)."""
+        self.ensure_one()
+        _logger.warning("Contract %s (id %s): %s", self.name, self.id, text)
+        self._message_log(body=Markup("<b>Tenant email warning:</b> %s") % text)
+
+    def _get_tenant_email_template(self, xmlid, model_name):
+        """Return (template, problem). template is an empty recordset when it
+        cannot be used; problem then says why, for the warning."""
+        template = self.env.ref(xmlid, raise_if_not_found=False)
+        if not template or template._name != 'mail.template':
+            return self.env['mail.template'], f"template {xmlid} not found"
+        template = template.sudo()
+        if not template.active:
+            return self.env['mail.template'], f"template '{template.name}' is archived"
+        if template.model != model_name:
+            return self.env['mail.template'], (
+                f"template '{template.name}' is for model {template.model}, expected {model_name}")
+        return template, None
+
+    def _send_tenant_template_email(self, template_xmlid, source_record, fallback_subject, fallback_body):
+        """Email the contract's tenant using an editable mail template.
+
+        - The template is rendered on source_record (its own model: rent.installment
+          for the rent reminder, rent.contract for the renewal notice) in the
+          tenant's language, so the template's translations are used.
+        - The email is posted in the contract's chatter and addressed to the tenant
+          only: followers are not notified and the tenant is not made a follower.
+        - Sender: the template's own email_from if set, otherwise the default sender.
+        - Missing / archived / broken template: sends fallback_subject/fallback_body
+          (Markup) and logs a warning in the chatter.
+
+        Returns True if an email was posted to the tenant.
+        """
+        self.ensure_one()
+        tenant = self.tenant_id
+        if not tenant or not tenant.email:
+            self._log_tenant_email_warning(
+                f"no email sent for '{fallback_subject}': tenant "
+                f"{tenant.display_name if tenant else '(none)'} has no email address.")
+            return False
+
+        lang = tenant.lang or self.env.lang or 'en_US'
+        values = None
+        template, problem = self._get_tenant_email_template(template_xmlid, source_record._name)
+        if template:
+            try:
+                with self.env.cr.savepoint():
+                    values = template.with_context(template_preview_lang=lang)._generate_template(
+                        [source_record.id],
+                        ['subject', 'body_html', 'email_from', 'reply_to',
+                         'attachment_ids', 'report_template_ids', 'email_layout_xmlid'],
+                    )[source_record.id]
+            except Exception as e:  # noqa: BLE001 - any render error falls back to the default text
+                values = None
+                problem = f"template '{template.name}' could not be rendered ({e})"
+
+        if values is None:
+            self._log_tenant_email_warning(f"{problem}; the built-in default text was sent instead.")
+            values = {'subject': fallback_subject, 'body_html': fallback_body}
+
+        attachment_ids = []
+        if template and values.get('attachment_ids'):
+            for attachment in self.env['ir.attachment'].sudo().browse(values['attachment_ids']):
+                attachment_ids.append(attachment.copy({'res_model': self._name, 'res_id': self.id}).id)
+        for name, content in values.get('attachments') or []:
+            attachment_ids.append(self.env['ir.attachment'].sudo().create({
+                'name': name,
+                'datas': content,
+                'res_model': self._name,
+                'res_id': self.id,
+            }).id)
+
+        post_kwargs = {
+            # Rendered template HTML is trusted, like the mail composer does;
+            # a plain str would be escaped by message_post.
+            'body': Markup(values.get('body_html') or ''),
+            'subject': values.get('subject') or fallback_subject,
+            'partner_ids': [tenant.id],
+            'message_type': 'comment',
+            'subtype_xmlid': 'mail.mt_comment',
+            'email_layout_xmlid': values.get('email_layout_xmlid') or 'mail.mail_notification_light',
+            'attachment_ids': attachment_ids,
+            'notify_skip_followers': True,
+        }
+        if values.get('email_from'):
+            post_kwargs['email_from'] = values['email_from']
+        if values.get('reply_to'):
+            post_kwargs['reply_to'] = values['reply_to']
+        self.with_context(
+            lang=lang,
+            mail_post_autofollow=False,
+            mail_post_autofollow_author_skip=True,
+        ).message_post(**post_kwargs)
+        return True
 
     def action_state_draft(self):
         for rec in self:
@@ -1722,6 +1849,8 @@ class RentContract(models.Model):
             ('invoice_date', '>=', window_start),
             ('invoice_date', '<=', window_end),
             ('payment_reminder_sent', '=', False),
+            '|',
+            ('rent_contract_id', '=', False),
             ('rent_contract_id.state', 'in', ('running', 'move_out')),
         ])
         for installment_id in upcoming_installment_ids:
@@ -1729,8 +1858,15 @@ class RentContract(models.Model):
             if installment_id.invoice_id and installment_id.invoice_id.payment_state in ('paid', 'in_payment'):
                 continue
 
-            installment_id.payment_reminder_sent = True
             contract_id = installment_id.rent_contract_id
+            if not contract_id:
+                # Not flagged: nothing was sent. Logged on every run while it is in the window.
+                _logger.warning(
+                    "Rent Due Reminder: installment id %s (due %s, amount %s) has no rent contract; skipped.",
+                    installment_id.id, installment_id.invoice_date, installment_id.amount)
+                continue
+
+            installment_id.payment_reminder_sent = True
             days_until_due = (installment_id.invoice_date - today).days
 
             title = f"Tenant Payment Reminder: {contract_id.name}"
@@ -1753,60 +1889,94 @@ class RentContract(models.Model):
                 activity_user_ids=contract_id.user_id or contract_id._get_finance_users(),
             )
 
-            # Email notification to Tenant
-            if contract_id.tenant_id.email:
-                mail_values = {
-                    'subject': f"Rent Due Reminder - {contract_id.name}",
-                    'body_html': f"""
-                        <p>Dear {contract_id.tenant_id.name},</p>
-                        <p>This is a reminder that your rent installment of 
-                        <b>{installment_id.amount} {contract_id.currency_id.symbol}</b> 
-                        is scheduled for payment on <b>{installment_id.invoice_date}</b> ({days_until_due} day(s) from today).</p>
-                        <p>Property: <b>{contract_id.property_id.name or 'Your Property'}</b></p>
-                        <p>Regards,<br/>{contract_id.company_id.name}</p>
-                    """,
-                    'email_to': contract_id.tenant_id.email,
-                }
-                try:
-                    self.env['mail.mail'].create(mail_values).send()
-                except Exception:
-                    pass
+            # Email to the tenant from the editable template (fallback: built-in text)
+            fallback_body = Markup(
+                "<p>Dear %s,</p>"
+                "<p>This is a reminder that your rent installment of <b>%s %s</b> "
+                "is scheduled for payment on <b>%s</b> (%s day(s) from today).</p>"
+                "<p>Property: <b>%s</b></p>"
+                "<p>Regards,<br/>%s</p>"
+            ) % (
+                contract_id.tenant_id.name or '',
+                installment_id.amount, contract_id.currency_id.symbol or '',
+                installment_id.invoice_date, days_until_due,
+                contract_id.property_id.name or 'Your Property',
+                contract_id.company_id.name or '',
+            )
+            try:
+                with self.env.cr.savepoint():
+                    contract_id._send_tenant_template_email(
+                        TENANT_TEMPLATE_RENT_REMINDER,
+                        installment_id,
+                        fallback_subject=f"Rent Due Reminder - {contract_id.name}",
+                        fallback_body=fallback_body,
+                    )
+            except Exception as e:  # noqa: BLE001 - one bad installment must not stop the others
+                _logger.exception("Rent Due Reminder: tenant email failed for installment id %s", installment_id.id)
+                contract_id._log_tenant_email_warning(
+                    f"rent due reminder for the installment due {installment_id.invoice_date} "
+                    f"could not be sent ({e}).")
         return True
+
+    @api.model
+    def _get_renewal_notice_window(self, today, notice_months):
+        """End dates whose renewal notice is due today: [today + N months,
+        (today + 1 day) + N months). Over consecutive days these windows cover
+        every end date exactly once - including month-end dates such as
+        May 29-31 or Jul 31 that an exact 'today + N months' match never hits
+        (relativedelta clamps the day). Usually 1 day wide, at most 3."""
+        start = today + relativedelta(months=notice_months)
+        end = today + timedelta(days=1) + relativedelta(months=notice_months)
+        return start, end
 
     def action_renewal_notice_cron(self):
         """Move-Out diagram step 1: send the renewal notice N calendar
         months before a running contract's end date, N chosen by the agent
         in Settings (eg_property_management.renewal_notice_months, 1/2/3,
         default 3). Only touches 'running' contracts, so anything already
-        terminated, cancelled, or expired is never matched."""
+        terminated, cancelled, or expired is never matched.
+        Each contract is emailed once (renewal_notice_sent), using the
+        editable tenant template."""
         notice_months = int(self.env['ir.config_parameter'].sudo().get_param(
             'eg_property_management.renewal_notice_months', '3'
         ))
         today = date.today()
-        target_date = today + relativedelta(months=notice_months)
+        window_start, window_end = self._get_renewal_notice_window(today, notice_months)
         contracts = self.search([
             ('state', '=', 'running'),
-            ('end_date', '=', target_date),
+            ('end_date', '>=', window_start),
+            ('end_date', '<', window_end),
+            ('renewal_notice_sent', '=', False),
         ])
         for contract in contracts:
+            contract.renewal_notice_sent = True
             contract.message_post(
                 body=f"Renewal notice: this contract's end date ({contract.end_date}) is now "
                      f"{notice_months} month(s) away."
             )
-            if contract.tenant_id.email:
-                mail_values = {
-                    'subject': f"Lease Renewal Notice - {contract.name}",
-                    'body_html': f"""
-                        <p>Dear {contract.tenant_id.name},</p>
-                        <p>Your lease for <b>{contract.property_id.name or 'your property'}</b> is due to
-                        expire on <b>{contract.end_date}</b> ({notice_months} month(s) from today).</p>
-                        <p>Please let us know whether you'd like to renew or plan to move out, so we can
-                        prepare the next steps with you accordingly.</p>
-                        <p>Regards,<br/>{contract.company_id.name}</p>
-                    """,
-                    'email_to': contract.tenant_id.email,
-                }
-                self.env['mail.mail'].create(mail_values).send()
+            fallback_body = Markup(
+                "<p>Dear %s,</p>"
+                "<p>Your lease for <b>%s</b> is due to expire on <b>%s</b> (%s month(s) from today).</p>"
+                "<p>Please let us know whether you'd like to renew or plan to move out, so we can "
+                "prepare the next steps with you accordingly.</p>"
+                "<p>Regards,<br/>%s</p>"
+            ) % (
+                contract.tenant_id.name or '',
+                contract.property_id.name or 'your property',
+                contract.end_date, notice_months,
+                contract.company_id.name or '',
+            )
+            try:
+                with self.env.cr.savepoint():
+                    contract._send_tenant_template_email(
+                        TENANT_TEMPLATE_RENEWAL_NOTICE,
+                        contract,
+                        fallback_subject=f"Lease Renewal Notice - {contract.name}",
+                        fallback_body=fallback_body,
+                    )
+            except Exception as e:  # noqa: BLE001 - one bad contract must not stop the others
+                _logger.exception("Lease Renewal Notice: tenant email failed for contract id %s", contract.id)
+                contract._log_tenant_email_warning(f"lease renewal notice could not be sent ({e}).")
         return True
 
     def action_contract_expiry_cron(self):

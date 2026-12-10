@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data>
+        <!-- Only the tenant email templates (flag set by the 1.4.2 migration on the
+             existing templates; templates created from this menu get it by default).
+             Uses Odoo's standard template views, no developer mode needed. -->
+        <record id="action_tenant_email_templates" model="ir.actions.act_window">
+            <field name="name">Tenant Email Templates</field>
+            <field name="res_model">mail.template</field>
+            <field name="view_mode">list,form</field>
+            <field name="view_id" ref="mail.email_template_tree"/>
+            <field name="search_view_id" ref="mail.view_email_template_search"/>
+            <field name="domain">[('is_tenant_email_template', '=', True)]</field>
+            <field name="context">{'default_is_tenant_email_template': True}</field>
+            <field name="help" type="html">
+                <p class="o_view_nocontent_smiling_face">No tenant email templates yet</p>
+                <p>The automatic tenant emails (rent due reminder, lease renewal notice) use the templates listed here.</p>
+            </field>
+        </record>
+
+        <menuitem id="menu_tenant_email_templates"
+                  name="Tenant Email Templates"
+                  parent="property_configuration_menu"
+                  action="action_tenant_email_templates"
+                  groups="group_tenant_template_editor,base.group_system"
+                  sequence="90"/>
+    </data>
+</odoo>

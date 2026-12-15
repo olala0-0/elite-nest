@@ -33,7 +33,7 @@ DEFAULT_ESCALATION_START = 9.0     # 09:00 Dubai
 DEFAULT_ESCALATION_END = 21.0      # 21:00 Dubai
 FIRST_CONTACT_SUMMARY = "Bayut lead: first contact"
 LATE_IMPORT_HOURS = 24
-DELIVERY_RANK = {"sent": 1, "delivered": 2, "agent_contacted_lead": 3}
+DELIVERY_RANK = {"sent": 1, "delivered": 2, "read": 3, "agent_contacted_lead": 4}
 GROUP_AGENT = "bayut_lead_integration.group_bayut_agent"
 GROUP_MANAGER = "bayut_lead_integration.group_bayut_manager"
 
@@ -78,6 +78,12 @@ class CrmLead(models.Model):
         string="Response Status", copy=False, readonly=True, index=True, tracking=True,
     )
     bayut_routing_note = fields.Char(string="Routed By", copy=False, readonly=True)
+    bayut_portal = fields.Selection(
+        selection=[("bayut", "Bayut"), ("dubizzle", "dubizzle")], string="Portal", copy=False, readonly=True,
+        index=True)
+    bayut_target = fields.Char(
+        string="Bayut Target", copy=False, readonly=True,
+        help="What the enquiry was about on the portal: listing, agent, agency, call or story.")
     bayut_late_import = fields.Boolean(
         string="Late Import", copy=False, readonly=True, index=True,
         help="The enquiry reached Bayut more than 24 hours before Odoo imported it (catch-up pull). "
@@ -92,7 +98,8 @@ class CrmLead(models.Model):
     bayut_reply_url = fields.Char(string="Reply URL", compute="_compute_bayut_reply_url")
     bayut_reply_tracked = fields.Boolean(string="Reply Tracked by Bayut", compute="_compute_bayut_reply_url")
     bayut_delivery_status = fields.Selection(
-        selection=[("sent", "Sent"), ("delivered", "Delivered"), ("agent_contacted_lead", "Agent Contacted Lead")],
+        selection=[("sent", "Sent"), ("delivered", "Delivered"), ("read", "Read"),
+                   ("agent_contacted_lead", "Agent Contacted Lead")],
         string="Bayut Status", copy=False, readonly=True, index=True, tracking=True,
         help="Latest WhatsApp delivery status reported by Bayut.",
     )

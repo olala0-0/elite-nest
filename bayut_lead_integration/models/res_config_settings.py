@@ -31,6 +31,25 @@ class ResConfigSettings(models.TransientModel):
         config_parameter="bayut_lead_integration.bayut_listing_api_key",
         help="Listing API Bearer token provided by the Bayut team.",
     )
+    bayut_v7_api_key = fields.Char(
+        string="Bayut v7 Pull API Key",
+        groups="bayut_lead_integration.group_bayut_user",
+        config_parameter="bayut_lead_integration.v7_api_key",
+        help="Bearer key for the v7 Pull Leads API (website-client-leads). When set, the backup lead "
+             "pull and the WhatsApp status check use v7 instead of v1.",
+    )
+    bayut_v7_dubizzle_api_key = fields.Char(
+        string="dubizzle v7 Pull API Key",
+        groups="bayut_lead_integration.group_bayut_user",
+        config_parameter="bayut_lead_integration.v7_dubizzle_api_key",
+        help="Only if dubizzle gave you a different key. Empty: the Bayut v7 key is used for dubizzle too.",
+    )
+    bayut_v1_off = fields.Boolean(
+        string="Switch off Bayut v1 API",
+        config_parameter="bayut_lead_integration.v1_off",
+        help="Stops every call to api.bayut.com/v1: lead pull, WhatsApp status, listing sync, publish / "
+             "update / unpublish, location search and the v1 connection test.",
+    )
     bayut_push_secret = fields.Char(
         groups="bayut_lead_integration.group_bayut_user",
         string="Bayut Push Secret Key",

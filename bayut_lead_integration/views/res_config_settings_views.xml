@@ -49,6 +49,18 @@
                                 <label for="bayut_api_key" class="col-lg-3 o_light_label"/>
                                 <field name="bayut_api_key" groups="bayut_lead_integration.group_bayut_user" password="True" placeholder="Enter Bayut Bearer API Key"/>
                             </div>
+                            <div class="row mt8" groups="bayut_lead_integration.group_bayut_user">
+                                <label for="bayut_v7_api_key" class="col-lg-3 o_light_label"/>
+                                <field name="bayut_v7_api_key" groups="bayut_lead_integration.group_bayut_user" password="True" placeholder="v7 Pull Leads API key from Bayut"/>
+                            </div>
+                            <div class="row mt8" groups="bayut_lead_integration.group_bayut_user">
+                                <label for="bayut_v7_dubizzle_api_key" class="col-lg-3 o_light_label"/>
+                                <field name="bayut_v7_dubizzle_api_key" groups="bayut_lead_integration.group_bayut_user" password="True" placeholder="Empty = use the Bayut v7 key"/>
+                            </div>
+                            <div class="row mt8">
+                                <label for="bayut_v1_off" class="col-lg-3 o_light_label"/>
+                                <field name="bayut_v1_off"/>
+                            </div>
                             <div class="row mt8">
                                 <label for="bayut_default_bayut_user_id" class="col-lg-3 o_light_label"/>
                                 <field name="bayut_default_bayut_user_id" placeholder="Filled by Test Connection, e.g. 2881310"/>

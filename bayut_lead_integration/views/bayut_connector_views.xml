@@ -119,6 +119,17 @@
                                         hours (Asia/Dubai); a lead due outside them escalates when the window opens.
                                     </div>
                                 </group>
+                                <group string="Lead Pull API (v7)">
+                                    <field name="cfg_v7_api_key" password="True" groups="bayut_lead_integration.group_bayut_user"/>
+                                    <field name="cfg_v7_dubizzle_api_key" password="True" groups="bayut_lead_integration.group_bayut_user"
+                                           placeholder="Empty = use the Bayut v7 key"/>
+                                    <field name="cfg_v1_off"/>
+                                    <div colspan="2" class="text-muted small">
+                                        With a v7 key, the backup pull and the WhatsApp status check use v7
+                                        (max 18 requests a minute). "Switch off Bayut v1 API" stops everything that
+                                        calls api.bayut.com/v1, including listing sync and publishing.
+                                    </div>
+                                </group>
                                 <group string="Push API Secrets">
                                     <field name="cfg_push_secret" password="True" groups="bayut_lead_integration.group_bayut_user"/>
                                     <field name="cfg_dubizzle_push_secret" password="True" groups="bayut_lead_integration.group_bayut_user"/>

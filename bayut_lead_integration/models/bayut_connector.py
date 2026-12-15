@@ -134,6 +134,20 @@ class BayutConnector(models.Model):
         help="Manager escalations are sent only between these hours (Asia/Dubai). Agent reminders run 24/7.")
     cfg_escalation_end = fields.Float(
         string="Escalate Until (Dubai)", compute="_compute_cfg", inverse="_inverse_cfg")
+    cfg_v7_api_key = fields.Char(
+        string="Bayut v7 Pull API Key", compute="_compute_cfg", inverse="_inverse_cfg",
+        groups="bayut_lead_integration.group_bayut_user",
+        help="Bearer key for the v7 Pull Leads API (website-client-leads). When set, the backup lead "
+             "pull and the WhatsApp status check use v7 instead of v1.")
+    cfg_v7_dubizzle_api_key = fields.Char(
+        string="dubizzle v7 Pull API Key", compute="_compute_cfg", inverse="_inverse_cfg",
+        groups="bayut_lead_integration.group_bayut_user",
+        help="Only if dubizzle gave you a different key. Empty: the Bayut v7 key is used for dubizzle too.")
+    cfg_v1_off = fields.Boolean(
+        string="Switch off Bayut v1 API", compute="_compute_cfg", inverse="_inverse_cfg",
+        help="Stops every call to api.bayut.com/v1: lead pull, WhatsApp status, listing sync, publish / "
+             "update / unpublish, location search and the v1 connection test. Use it when listings are "
+             "managed manually in Profolio and Bayut removes v1 access.")
     cfg_ignore_agent_emails = fields.Char(
         string="Ignore these agent emails for routing", compute="_compute_cfg", inverse="_inverse_cfg",
         help="Comma-separated. Bayut agent emails that must never decide who gets a lead (e.g. the "
@@ -161,6 +175,9 @@ class BayutConnector(models.Model):
         "cfg_escalation_start": ("bayut_lead_integration.escalation_hour_start", "float", 9.0),
         "cfg_escalation_end": ("bayut_lead_integration.escalation_hour_end", "float", 21.0),
         "cfg_ignore_agent_emails": (PARAM_IGNORED_AGENT_EMAILS, "char", ""),
+        "cfg_v7_api_key": ("bayut_lead_integration.v7_api_key", "char", ""),
+        "cfg_v7_dubizzle_api_key": ("bayut_lead_integration.v7_dubizzle_api_key", "char", ""),
+        "cfg_v1_off": ("bayut_lead_integration.v1_off", "bool", False),
     }
 
     def _cfg_fields_readable(self):
@@ -185,6 +202,8 @@ class BayutConnector(models.Model):
                         rec[fname] = int(raw) if raw not in (None, False, "") else default
                     elif kind == "float":
                         rec[fname] = float(raw) if raw not in (None, False, "") else default
+                    elif kind == "bool":
+                        rec[fname] = str(raw or "").lower() in ("1", "true")
                     else:
                         rec[fname] = raw or default
                 except (TypeError, ValueError):
@@ -215,6 +234,8 @@ class BayutConnector(models.Model):
                 params.set_param(key, str(int(value or 0)))
             elif kind == "float":
                 params.set_param(key, str(float(value or 0.0)))
+            elif kind == "bool":
+                params.set_param(key, "True" if value else "")
             else:
                 params.set_param(key, (value or "").strip())
         self.invalidate_recordset(list(cfg_vals))
@@ -1395,6 +1416,10 @@ class BayutConnector(models.Model):
                                 refresh["bayut_received_at"] = received
                             if parsed.get("contact_link") and not existing_by_id.bayut_contact_link:
                                 refresh["bayut_contact_link"] = parsed["contact_link"]
+                            if parsed.get("target") and not existing_by_id.bayut_target:
+                                refresh["bayut_target"] = parsed["target"]
+                            if parsed.get("portal") in ("bayut", "dubizzle") and not existing_by_id.bayut_portal:
+                                refresh["bayut_portal"] = parsed["portal"]
                             if refresh:
                                 existing_by_id.with_context(bayut_skip_reassign=True).write(refresh)
                             if parsed.get("delivery"):
@@ -1458,6 +1483,8 @@ class BayutConnector(models.Model):
                     "bayut_received_at": self._bayut_received_utc(created_at),
                     "bayut_routing_note": route_note,
                     "bayut_contact_link": parsed.get("contact_link") or False,
+                    "bayut_portal": parsed.get("portal") if parsed.get("portal") in ("bayut", "dubizzle") else False,
+                    "bayut_target": parsed.get("target") or False,
                 }
 
                 if partner:

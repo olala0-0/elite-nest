@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     "name": "Bayut Lead & Listing Integration",
-    "version": "1.1.3",
+    "version": "1.2.0",
     "category": "Sales/CRM",
     "summary": "Bayut / dubizzle Profolio: real-time leads into Odoo CRM and live listing status from Bayut",
     "description": """
@@ -11,6 +11,10 @@ Bayut Lead & Listing Integration
   X-dubizzle-Signature) and a backup pull from ``GET /v1/leads`` (phone, WhatsApp, email TruLeads).
   Routing: listing agent, then the Odoo user matching Bayut's agent email (not for phone leads or
   ignored emails), then Bayut Agents of the Bayut Team in turn, then the Default Salesperson.
+* **v7 Pull Leads API** (website-client-leads, Bayut + dubizzle) as backup pull when a v7 key is
+  set: WhatsApp / email TruLeads (listing, agent, agency), call logs and story leads since the last
+  pull, max 18 requests a minute; WhatsApp delivery status from delivery_notifications.
+  "Switch off Bayut v1 API" stops every api.bayut.com/v1 call (lead pull, status, listings).
 * **Response tracking**: WhatsApp leads count as contacted when Bayut reports
   ``agent_contacted_lead`` (synced every 5 minutes), or by the agent with "First Contact Made" + a
   mandatory note ("Contacted Via: Manual"); phone / email leads with "First Contact Made".

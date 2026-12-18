@@ -1,4 +1,8 @@
 <odoo>
+    <!-- The crons deliberately have no "active" field: a module upgrade rewrites
+         every field listed here, so listing active would switch a cron that was
+         turned off by hand back on. A new database still gets them active
+         (ir.cron default). Turn them on/off in Settings > Technical > Scheduled Actions. -->
     <record id="ir_cron_contract_expiry" model="ir.cron">
         <field name="name">Contract Expiry</field>
         <field name="model_id" ref="model_rent_contract"/>
@@ -6,7 +10,6 @@
         <field name="code">model.action_contract_expiry_cron()</field>
         <field name="interval_number">1</field>
         <field name="interval_type">days</field>
-        <field name="active">True</field>
     </record>
 
     <record id="ir_cron_rent_due_reminder" model="ir.cron">
@@ -16,7 +19,6 @@
         <field name="code">model.action_rent_due_reminder_cron()</field>
         <field name="interval_number">1</field>
         <field name="interval_type">days</field>
-        <field name="active">True</field>
     </record>
 
     <record id="ir_cron_apply_penalty" model="ir.cron">
@@ -26,7 +28,6 @@
         <field name="code">model.action_apply_penalty_cron()</field>
         <field name="interval_number">1</field>
         <field name="interval_type">days</field>
-        <field name="active">True</field>
     </record>
 
     <record id="ir_cron_auto_invoice_contract" model="ir.cron">
@@ -36,7 +37,6 @@
         <field name="code">model.action_auto_create_invoice_cron()</field>
         <field name="interval_number">1</field>
         <field name="interval_type">days</field>
-        <field name="active">True</field>
     </record>
 
     <record id="ir_cron_renewal_notice" model="ir.cron">
@@ -46,7 +46,6 @@
         <field name="code">model.action_renewal_notice_cron()</field>
         <field name="interval_number">1</field>
         <field name="interval_type">days</field>
-        <field name="active">True</field>
     </record>
 
     <!--    &lt;!&ndash;Property Project&ndash;&gt;-->

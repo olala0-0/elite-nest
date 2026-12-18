@@ -1,15 +1,29 @@
-from odoo import api, fields, models
+from odoo import _, api, fields, models
+from odoo.exceptions import ValidationError
+
+# Allowed range for the renewal notice period, also enforced by the cron.
+LEASE_RENEWAL_NOTICE_DAYS_MIN = 1
+LEASE_RENEWAL_NOTICE_DAYS_MAX = 365
 
 
 class ResConfigSettings(models.TransientModel):
     _inherit = "res.config.settings"
 
-    renewal_notice_months = fields.Selection(
-        [('1', '1 Month'), ('2', '2 Months'), ('3', '3 Months')],
-        string="Renewal Notice Period",
-        config_parameter="eg_property_management.renewal_notice_months",
-        default='3',
+    lease_renewal_notice_days = fields.Integer(
+        string="Renewal Notice (Days)",
+        config_parameter="eg_property_management.lease_renewal_notice_days",
+        default=90,
+        help="Number of days before the contract end date to email the tenant a renewal notice.",
     )
+
+    @api.constrains('lease_renewal_notice_days')
+    def _check_lease_renewal_notice_days(self):
+        for rec in self:
+            if not LEASE_RENEWAL_NOTICE_DAYS_MIN <= rec.lease_renewal_notice_days <= LEASE_RENEWAL_NOTICE_DAYS_MAX:
+                raise ValidationError(_(
+                    "Renewal Notice (Days) must be a number between %(min)s and %(max)s.",
+                    min=LEASE_RENEWAL_NOTICE_DAYS_MIN, max=LEASE_RENEWAL_NOTICE_DAYS_MAX,
+                ))
     rent_invoice_product_id = fields.Many2one(
         comodel_name="product.product",
         string="Rent Invoice Product",

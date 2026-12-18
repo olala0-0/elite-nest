@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data>
+        <!-- Dry run of the Lease Renewal Notice cron: the contracts it would email
+             if it ran now (same selection code as the cron). Sends nothing. -->
+        <record id="rent_contract_renewal_preview_list" model="ir.ui.view">
+            <field name="name">rent.contract.renewal.preview.list</field>
+            <field name="model">rent.contract</field>
+            <!-- high priority number: never the default rent.contract list -->
+            <field name="priority">100</field>
+            <field name="arch" type="xml">
+                <list create="0" delete="0" decoration-warning="not tenant_email">
+                    <field name="name"/>
+                    <field name="tenant_id"/>
+                    <field name="tenant_email" string="Tenant Email (empty = no email, warning only)"/>
+                    <field name="property_id"/>
+                    <field name="end_date"/>
+                    <field name="remaining_days"/>
+                    <field name="user_id" optional="show"/>
+                    <field name="state" widget="badge"/>
+                    <!-- Ticking it excludes the contract: the cron skips flagged contracts. -->
+                    <field name="renewal_notice_sent" widget="boolean_toggle" string="Skip (Notice Sent)"/>
+                </list>
+            </field>
+        </record>
+
+        <record id="action_server_renewal_notice_preview" model="ir.actions.server">
+            <field name="name">Renewal Notice Preview</field>
+            <field name="model_id" ref="model_rent_contract"/>
+            <field name="state">code</field>
+            <field name="code">action = model.action_renewal_notice_preview()</field>
+        </record>
+
+        <menuitem id="menu_renewal_notice_preview"
+                  name="Renewal Notice Preview"
+                  parent="property_configuration_menu"
+                  action="action_server_renewal_notice_preview"
+                  groups="group_tenant_template_editor,base.group_system"
+                  sequence="91"/>
+    </data>
+</odoo>

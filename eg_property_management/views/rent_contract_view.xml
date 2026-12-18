@@ -107,6 +107,8 @@
                                 <field name="duration"/>
                                 <field name="contract_days"/>
                                 <field name="remaining_days"/>
+                                <field name="renewal_notice_sent"
+                                       groups="eg_property_management.group_tenant_template_editor,base.group_system"/>
                                 <field name="payment_term_id" required="1" readonly="state in ('running', 'move_out')"/>
                                 <field name="payment_count" readonly="1"/>
                                 <field name="contract_type" required="1" readonly="state in ('running', 'move_out')"/>

@@ -8,11 +8,11 @@
                 <xpath expr="//app[@name='account']" position="inside">
                     <block title="Property Management" name="property_management_setting_container">
                         <setting string="Lease Renewal Notice"
-                                 help="How far before a contract's end date to email the tenant a renewal notice.">
+                                 help="Number of days before the contract end date to email the tenant a renewal notice.">
                             <div class="content-group">
                                 <div class="row mt16">
-                                    <label for="renewal_notice_months" class="col-lg-3 o_light_label"/>
-                                    <field name="renewal_notice_months"/>
+                                    <label for="lease_renewal_notice_days" class="col-lg-3 o_light_label"/>
+                                    <field name="lease_renewal_notice_days"/>
                                 </div>
                             </div>
                         </setting>

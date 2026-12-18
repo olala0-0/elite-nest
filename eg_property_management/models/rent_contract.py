@@ -5,7 +5,9 @@ from dateutil.relativedelta import relativedelta
 from markupsafe import Markup
 from odoo import api, fields, models
 from odoo.exceptions import UserError, ValidationError
-from odoo.tools import float_round
+from odoo.tools import float_round, format_date
+
+from .res_config_settings import LEASE_RENEWAL_NOTICE_DAYS_MAX, LEASE_RENEWAL_NOTICE_DAYS_MIN
 
 _logger = logging.getLogger(__name__)
 
@@ -267,9 +269,9 @@ class RentContract(models.Model):
     expiry_notified_90_days = fields.Boolean(string="Expiry 90-Days Notified", default=False, copy=False)
     renewal_notice_sent = fields.Boolean(
         string="Renewal Notice Sent", default=False, copy=False,
-        help="Set when the Lease Renewal Notice cron has emailed the tenant, so the "
-             "notice goes out only once per contract period. Cleared when the end date changes; "
-             "a renewal creates a new contract, which starts unflagged.",
+        help="Set when the Lease Renewal Notice cron has emailed the tenant (or tick it to "
+             "exclude this contract). A contract gets at most one renewal notice, ever: the flag "
+             "is never cleared automatically. A renewal creates a new contract, which starts unflagged.",
     )
 
     def _check_company(self, fnames=None):
@@ -342,16 +344,9 @@ class RentContract(models.Model):
         return records
 
     def write(self, vals):
-        end_date_changed = self.browse()
         if 'end_date' in vals:
             vals['expiry_notified_90_days'] = False
-            if 'renewal_notice_sent' not in vals:
-                new_end = fields.Date.to_date(vals['end_date'])
-                end_date_changed = self.filtered(lambda r: r.end_date != new_end)
         res = super(RentContract, self).write(vals)
-        if end_date_changed:
-            # New contract period (extension): the tenant gets a fresh renewal notice.
-            super(RentContract, end_date_changed).write({'renewal_notice_sent': False})
         if 'state' in vals or 'property_id' in vals:
             self._sync_property_occupancy_state()
         self._notify_property_dashboard()
@@ -1919,51 +1914,105 @@ class RentContract(models.Model):
         return True
 
     @api.model
-    def _get_renewal_notice_window(self, today, notice_months):
-        """End dates whose renewal notice is due today: [today + N months,
-        (today + 1 day) + N months). Over consecutive days these windows cover
-        every end date exactly once - including month-end dates such as
-        May 29-31 or Jul 31 that an exact 'today + N months' match never hits
-        (relativedelta clamps the day). Usually 1 day wide, at most 3."""
-        start = today + relativedelta(months=notice_months)
-        end = today + timedelta(days=1) + relativedelta(months=notice_months)
-        return start, end
+    def _get_lease_renewal_notice_days(self):
+        """The 'Renewal Notice (Days)' setting, or 0 when it is not a number
+        from 1 to 365 (then nothing is sent and a warning is logged)."""
+        raw = self.env['ir.config_parameter'].sudo().get_param(
+            'eg_property_management.lease_renewal_notice_days', '90')
+        try:
+            days = int(raw)
+        except (TypeError, ValueError):
+            days = 0
+        if not LEASE_RENEWAL_NOTICE_DAYS_MIN <= days <= LEASE_RENEWAL_NOTICE_DAYS_MAX:
+            _logger.warning(
+                "Lease Renewal Notice: setting eg_property_management.lease_renewal_notice_days=%r "
+                "is not a number from %s to %s; no renewal notice sent.",
+                raw, LEASE_RENEWAL_NOTICE_DAYS_MIN, LEASE_RENEWAL_NOTICE_DAYS_MAX)
+            return 0
+        return days
+
+    @api.model
+    def _get_renewal_notice_candidates(self, today, notice_days):
+        """Contracts the Lease Renewal Notice cron emails on 'today'. Shared by
+        the cron and by the preview, so the preview shows exactly the cron's list.
+
+        - state Running only (draft, move-out, terminated, cancelled, expired are skipped);
+        - end date from today up to today + notice_days: a contract whose notice
+          day was missed (cron off, setting raised) still gets its notice;
+        - renewal_notice_sent not set: at most one notice per contract, ever;
+        - not already renewed (no non-cancelled contract has it as previous contract).
+        """
+        candidates = self.search([
+            ('state', '=', 'running'),
+            ('end_date', '>=', today),
+            ('end_date', '<=', today + timedelta(days=notice_days)),
+            ('renewal_notice_sent', '=', False),
+        ], order='end_date, id')
+        if not candidates:
+            return candidates
+        renewed = self.sudo().search([
+            ('previous_contract_id', 'in', candidates.ids),
+            ('state', '!=', 'cancelled'),
+        ]).previous_contract_id
+        return candidates - renewed
+
+    @api.model
+    def action_renewal_notice_preview(self):
+        """Dry run: list the contracts the Lease Renewal Notice cron would email
+        if it ran now. Sends nothing and changes nothing."""
+        notice_days = self._get_lease_renewal_notice_days()
+        if not notice_days:
+            raise UserError(
+                "Settings > Property Management > Lease Renewal Notice: 'Renewal Notice (Days)' "
+                "must be a number from 1 to 365.")
+        today = date.today()
+        # sudo: the cron is not limited to the companies selected in the
+        # viewer's company switcher, so neither is the count in the title.
+        candidates = self.sudo()._get_renewal_notice_candidates(today, notice_days)
+        list_view = self.env.ref('eg_property_management.rent_contract_renewal_preview_list')
+        return {
+            'type': 'ir.actions.act_window',
+            'name': f"Renewal Notice Preview: {len(candidates)} contract(s) - "
+                    f"end date {today} to {today + timedelta(days=notice_days)} ({notice_days} days)",
+            'res_model': 'rent.contract',
+            'view_mode': 'list,form',
+            'views': [(list_view.id, 'list'), (False, 'form')],
+            'domain': [('id', 'in', candidates.ids)],
+            'context': {'create': False, 'delete': False},
+            'target': 'current',
+        }
 
     def action_renewal_notice_cron(self):
-        """Move-Out diagram step 1: send the renewal notice N calendar
-        months before a running contract's end date, N chosen by the agent
-        in Settings (eg_property_management.renewal_notice_months, 1/2/3,
-        default 3). Only touches 'running' contracts, so anything already
-        terminated, cancelled, or expired is never matched.
-        Each contract is emailed once (renewal_notice_sent), using the
-        editable tenant template."""
-        notice_months = int(self.env['ir.config_parameter'].sudo().get_param(
-            'eg_property_management.renewal_notice_months', '3'
-        ))
+        """Move-Out diagram step 1: email the tenant a renewal notice when a
+        running contract's end date is within N days, N set in Settings
+        ('Renewal Notice (Days)', eg_property_management.lease_renewal_notice_days,
+        1-365, default 90). Each contract is emailed at most once
+        (renewal_notice_sent), using the editable tenant template. See
+        _get_renewal_notice_candidates for which contracts are picked."""
+        notice_days = self._get_lease_renewal_notice_days()
+        if not notice_days:
+            return True
         today = date.today()
-        window_start, window_end = self._get_renewal_notice_window(today, notice_months)
-        contracts = self.search([
-            ('state', '=', 'running'),
-            ('end_date', '>=', window_start),
-            ('end_date', '<', window_end),
-            ('renewal_notice_sent', '=', False),
-        ])
+        contracts = self._get_renewal_notice_candidates(today, notice_days)
+        _logger.info("Lease Renewal Notice: %s contract(s) with end date %s to %s",
+                     len(contracts), today, today + timedelta(days=notice_days))
         for contract in contracts:
             contract.renewal_notice_sent = True
+            days_left = (contract.end_date - today).days
             contract.message_post(
-                body=f"Renewal notice: this contract's end date ({contract.end_date}) is now "
-                     f"{notice_months} month(s) away."
+                body=f"Renewal notice: this contract's end date ({contract.end_date}) is "
+                     f"{days_left} day(s) away."
             )
             fallback_body = Markup(
                 "<p>Dear %s,</p>"
-                "<p>Your lease for <b>%s</b> is due to expire on <b>%s</b> (%s month(s) from today).</p>"
+                "<p>Your lease for <b>%s</b> ends on <b>%s</b>.</p>"
                 "<p>Please let us know whether you'd like to renew or plan to move out, so we can "
                 "prepare the next steps with you accordingly.</p>"
                 "<p>Regards,<br/>%s</p>"
             ) % (
                 contract.tenant_id.name or '',
                 contract.property_id.name or 'your property',
-                contract.end_date, notice_months,
+                format_date(self.env, contract.end_date, lang_code=contract.tenant_id.lang or False),
                 contract.company_id.name or '',
             )
             try:
